@@ -51,6 +51,15 @@ class RespuestaPasoCorrida(BaseModel):
 
     model_config = {"from_attributes": True}
 
+class RespuestaEventoCorrida(BaseModel):
+    """Una línea de la salida del subproceso de una corrida (stdout y stderr mezclados)."""
+    id_evento: int
+    tipo: str
+    mensaje: str
+    fecha_evento: datetime | None = Field(default=None)
+
+    model_config = {"from_attributes": True}
+
 class RespuestaDetalleCorrida(BaseModel):
     id_corrida: str
     iniciado_por: str

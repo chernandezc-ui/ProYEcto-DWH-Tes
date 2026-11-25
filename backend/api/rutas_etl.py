@@ -34,6 +34,7 @@ from schemas.etl.peticion import PeticionIniciarCorrida
 from schemas.etl.respuesta import (
     RespuestaCorridaIniciada,
     RespuestaDetalleCorrida,
+    RespuestaEventoCorrida,
     RespuestaFactDisponible,
     RespuestaHistorialCorrida,
     RespuestaPasoCorrida,
@@ -47,6 +48,7 @@ from servicios.servicio_etl import (
     listar_corridas_activas,
     obtener_corrida,
     obtener_pasos_corrida,
+    obtener_salida_corrida,
     stream_eventos_corrida,
     obtener_vista_previa,
 )
@@ -235,6 +237,29 @@ async def pasos_corrida(id_corrida: str) -> list[RespuestaPasoCorrida]:
         raise ErrorRecursoNoEncontrado(f"Corrida '{id_corrida}'")
     pasos = await obtener_pasos_corrida(id_corrida)
     return [RespuestaPasoCorrida(**paso) for paso in pasos]
+
+
+# ── GET /corridas/{id}/salida ─────────────────────────────────────────────────
+
+@enrutador_etl.get(
+    "/corridas/{id_corrida}/salida",
+    response_model=list[RespuestaEventoCorrida],
+    summary="Últimas líneas de salida de una corrida",
+    description=(
+        "Devuelve las últimas N líneas que escribió el subproceso del pipeline (stdout y stderr mezclados), "
+        "guardadas en Control.Corrida_Evento. Es la forma de ver por qué una corrida terminó con error "
+        "sin abrir el canal SSE. Solo lectura. Requiere rol **viewer** o superior."
+    ),
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def salida_corrida(
+    id_corrida: str,
+    ultimas: int = Query(default=200, ge=1, le=1000, description="Cuántas líneas finales devolver."),
+) -> list[RespuestaEventoCorrida]:
+    if not await corrida_existe(id_corrida):
+        raise ErrorRecursoNoEncontrado(f"Corrida '{id_corrida}'")
+    eventos = await obtener_salida_corrida(id_corrida, limite=ultimas)
+    return [RespuestaEventoCorrida(**e) for e in eventos]
 
 
 # ── GET /corridas/{id}/eventos (SSE) ──────────────────────────────────────────

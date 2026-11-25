@@ -1,12 +1,30 @@
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from dominio.proyecciones import ErrorValidacionProyeccion
+from dominio.proyecciones import ErrorValidacionProyeccion, calcular_comparativo_semanal
 from nucleo.auth import require_rol
 from schemas.proyecciones.peticion import PeticionEjecutarProyeccion
 from schemas.proyecciones.respuesta import RespuestaProyeccion
 import servicios.servicio_proyecciones as servicio
 
 enrutador_proyecciones = APIRouter(prefix="/v1/proyecciones", tags=["Proyecciones"])
+
+
+def _construir_respuesta_proyeccion(resultado: dict) -> RespuestaProyeccion:
+    filas = calcular_comparativo_semanal(
+        resultado["df_semanal"],
+        resultado.get("df_anterior"),
+    )
+    df_detalle_dict = (
+        resultado["df_detalle"].to_dict(orient="records")
+        if not resultado["df_detalle"].empty
+        else []
+    )
+    return RespuestaProyeccion(
+        df_semanal=filas,
+        kpis=resultado["kpis"],
+        df_detalle=df_detalle_dict,
+    )
+
 
 @enrutador_proyecciones.get("/fechas", dependencies=[Depends(require_rol("viewer"))])
 async def fechas_disponibles():
@@ -38,10 +56,21 @@ async def guardar_matriz(matriz: Dict[str, Dict[str, Any]]):
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
-@enrutador_proyecciones.post("/ejecutar", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
-async def ejecutar(peticion: PeticionEjecutarProyeccion):
+@enrutador_proyecciones.get("/constantes", dependencies=[Depends(require_rol("viewer"))])
+async def cargar_constantes():
+    return await servicio.obtener_constantes_biologicas()
+
+@enrutador_proyecciones.put("/constantes", dependencies=[Depends(require_rol("analista_mdm"))])
+async def guardar_constantes(constantes: Dict[str, Any]):
     try:
-        resultado = await servicio.ejecutar_proyeccion(
+        return await servicio.guardar_constantes_biologicas(constantes)
+    except ErrorValidacionProyeccion as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@enrutador_proyecciones.post("/simular", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
+async def simular(peticion: PeticionEjecutarProyeccion):
+    try:
+        resultado = await servicio.simular_proyeccion(
             id_tiempo=peticion.id_tiempo,
             matriz_inputs=peticion.matriz_inputs,
             margen_pesimista=peticion.margen_pesimista,
@@ -49,31 +78,29 @@ async def ejecutar(peticion: PeticionEjecutarProyeccion):
             modulo=peticion.modulo,
             variedad=peticion.variedad,
             condicion=peticion.condicion,
-            fundo=peticion.fundo
+            fundo=peticion.fundo,
+            constantes=peticion.constantes,
         )
-        
-        df_semanal = resultado["df_semanal"]
-        filas = []
-        if not df_semanal.empty:
-            for _, r in df_semanal.iterrows():
-                filas.append({
-                    "semana": int(r["semana"]),
-                    "semana_label": str(r["semana_label"]),
-                    "fecha_semana": str(r["fecha_semana"]),
-                    "kg_proyectados": float(r["kg_base"]),
-                    "kg_pesimista": float(r["kg_pesimista"]),
-                    "kg_optimista": float(r["kg_optimista"]),
-                    "kg_anterior": 0.0,
-                    "pct_variacion": 0.0,
-                    "tendencia": "Estable"
-                })
-        
-        df_detalle_dict = resultado["df_detalle"].to_dict(orient="records") if not resultado["df_detalle"].empty else []
-        
-        return RespuestaProyeccion(
-            df_semanal=filas,
-            kpis=resultado["kpis"],
-            df_detalle=df_detalle_dict
-        )
+        return _construir_respuesta_proyeccion(resultado)
+    except ErrorValidacionProyeccion as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@enrutador_proyecciones.post("/ejecutar", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
+async def ejecutar(peticion: PeticionEjecutarProyeccion):
+    try:
+        kwargs: Dict[str, Any] = {
+            "id_tiempo": peticion.id_tiempo,
+            "matriz_inputs": peticion.matriz_inputs,
+            "margen_pesimista": peticion.margen_pesimista,
+            "margen_optimista": peticion.margen_optimista,
+            "modulo": peticion.modulo,
+            "variedad": peticion.variedad,
+            "condicion": peticion.condicion,
+            "fundo": peticion.fundo,
+        }
+        if peticion.constantes is not None:
+            kwargs["constantes"] = peticion.constantes
+        resultado = await servicio.ejecutar_proyeccion(**kwargs)
+        return _construir_respuesta_proyeccion(resultado)
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

@@ -73,6 +73,7 @@ async def ejecutar(
         request_id=getattr(request.state, "request_id", None),
         detalle=(
             f"reinyectados={resultado['reinyectados']} "
+            f"ya_en_cola={resultado.get('ya_en_cola', 0)} "
             f"omitidos={resultado['omitidos']} "
             f"filtro={tabla or 'todas'}"
         ),
@@ -81,5 +82,7 @@ async def ejecutar(
     return RespuestaReinyeccion(
         reinyectados=resultado["reinyectados"],
         omitidos=resultado["omitidos"],
+        ya_en_cola=resultado.get("ya_en_cola", 0),
+        marcados=resultado.get("marcados", 0),
         detalle=resultado["detalle"],
     )

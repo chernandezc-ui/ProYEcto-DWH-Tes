@@ -207,6 +207,12 @@ async def obtener_corrida(id_corrida: str) -> dict | None:
     return corrida
 
 
+async def obtener_salida_corrida(id_corrida: str, limite: int = 200) -> list[dict]:
+    """Últimas líneas de salida del subproceso de una corrida (ver Control.Corrida_Evento)."""
+    eventos = await asyncio.to_thread(r_corrida.listar_ultimos_eventos, id_corrida, limite)
+    return [_asegurar_utc(e) for e in eventos]
+
+
 async def obtener_pasos_corrida(id_corrida: str) -> list[dict]:
     pasos = await asyncio.to_thread(r_corrida.listar_pasos_corrida, id_corrida)
     return [_asegurar_utc(p) for p in pasos]

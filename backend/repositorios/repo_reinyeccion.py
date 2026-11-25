@@ -62,7 +62,16 @@ _TABLAS_BRONCE: dict[str, list[dict[str, str]]] = {
     # Sanidad — el manifiesto usa Bronce.Seguimiento_Errores como fuente
     "bronce.sanidad_activo":           [{"tabla": "Bronce.Seguimiento_Errores",      "pk": "ID_Seguimiento_Errores"}],
     "bronce.seguimiento_errores":      [{"tabla": "Bronce.Seguimiento_Errores",      "pk": "ID_Seguimiento_Errores"}],
+    # Tablas que generaban casos en cuarentena y no estaban en el mapa (siempre salían «omitidas»).
+    # PK y columna Estado_Carga verificadas contra INFORMATION_SCHEMA el 2026-11-12.
+    "bronce.base_plantas_area":        [{"tabla": "Bronce.Base_Plantas_Area",        "pk": "ID_Base_Plantas_Area"}],
+    "bronce.censo_plantas":            [{"tabla": "Bronce.Censo_Plantas",            "pk": "ID_Censo_Plantas"}],
+    "bronce.floracion":                [{"tabla": "Bronce.Floracion",                "pk": "ID_Floracion"}],
+    "bronce.telemetria_clima":         [{"tabla": "Bronce.Telemetria_Clima",         "pk": "ID_Telemetria_Clima"}],
 }
+
+# Estados de Estado_Carga en Bronce que significan «ya no hay nada que reinyectar».
+_YA_REINYECTADOS = {"CARGADO", "PROCESADO"}
 
 
 def obtener_resueltos_pendientes(tabla_filtro: str | None = None) -> list[dict]:
@@ -107,25 +116,31 @@ def obtener_resueltos_pendientes(tabla_filtro: str | None = None) -> list[dict]:
 
 def reinyectar_en_bronce(registros: list[dict]) -> dict:
     """
-    Para cada registro resuelto, actualiza Estado_Carga = 'CARGADO' en Bronce.
+    Reinyecta en Bronce los registros resueltos de cuarentena y los CONSUME.
 
-    Agrupa por tabla para hacer un solo UPDATE por conjunto de IDs.
+    Por cada registro RESUELTO con ID_Registro_Origen:
+      - fila en Bronce con Estado_Carga = 'RECHAZADO'   -> pasa a 'CARGADO' (el pipeline la reprocesa).
+      - fila ya 'CARGADO' o 'PROCESADO'                 -> no hay nada que hacer (ya estaba en cola o procesada).
+      - fila inexistente, tabla sin mapa o estado raro   -> se omite y el caso sigue RESUELTO (se explica en `detalle`).
+    Los dos primeros casos pasan a Estado = 'REINYECTADO' en MDM.Cuarentena: así dejan de contar como «listos para
+    reinyectar» y no se vuelven a procesar en cada ejecución. Todo ocurre en una sola transacción.
 
-    Retorna: {reinyectados: int, omitidos: int, detalle: list[str]}
+    Retorna: {reinyectados, ya_en_cola, omitidos, marcados, detalle}
     """
     reinyectados = 0
+    ya_en_cola = 0
     omitidos = 0
+    marcados = 0
     detalle: list[str] = []
 
-    # Agrupar IDs por tabla
-    por_tabla: dict[str, list[int]] = {}
+    por_tabla: dict[str, list[dict]] = {}
     for reg in registros:
         tabla_key = reg["tabla_origen"].lower()
         id_origen = reg.get("id_registro_origen")
 
         if tabla_key not in _TABLAS_BRONCE:
             omitidos += 1
-            detalle.append(f"⚠️ Tabla '{reg['tabla_origen']}' no mapeada — omitida.")
+            detalle.append(f"⚠️ Tabla '{reg['tabla_origen']}' no mapeada — omitida (caso #{reg['id_cuarentena']}).")
             continue
 
         if not id_origen:
@@ -133,47 +148,97 @@ def reinyectar_en_bronce(registros: list[dict]) -> dict:
             detalle.append(f"⚠️ Registro #{reg['id_cuarentena']} sin ID_Registro_Origen — omitido.")
             continue
 
-        por_tabla.setdefault(tabla_key, []).append(int(id_origen))
+        por_tabla.setdefault(tabla_key, []).append(reg)
 
     if not por_tabla:
-        return {"reinyectados": 0, "omitidos": omitidos, "detalle": detalle}
+        return {"reinyectados": 0, "ya_en_cola": 0, "omitidos": omitidos, "marcados": 0, "detalle": detalle}
 
     try:
         with obtener_engine().begin() as con:
-            for tabla_key, ids in por_tabla.items():
-                # Construimos placeholders de forma segura una sola vez por origen
+            for tabla_key, regs in por_tabla.items():
+                destinos = _TABLAS_BRONCE[tabla_key]
+                ids = sorted({int(r["id_registro_origen"]) for r in regs})
                 placeholders = ", ".join(f":id_{i}" for i in range(len(ids)))
                 params_ids = {f"id_{i}": v for i, v in enumerate(ids)}
+                nombres = ", ".join(d["tabla"] for d in destinos)
 
-                # Un origen lógico puede mapear a varias tablas físicas (clima, cosecha, poda).
-                # Probamos cada destino: el ID solo existirá en la tabla correcta.
-                for destino in _TABLAS_BRONCE[tabla_key]:
-                    tabla_sql = destino["tabla"]
-                    pk_sql = destino["pk"]
+                # 1) Estado actual de cada ID. Un origen lógico puede mapear a varias tablas físicas (clima, cosecha, poda):
+                #    el ID solo existirá en la correcta, pero se consultan todas.
+                estados: dict[int, set[str]] = {}
+                for destino in destinos:
+                    filas = con.execute(
+                        text(f"SELECT {destino['pk']} AS id_bronce, Estado_Carga AS estado "
+                             f"FROM {destino['tabla']} WHERE {destino['pk']} IN ({placeholders})"),
+                        params_ids,
+                    ).fetchall()
+                    for f in filas:
+                        estados.setdefault(int(f._mapping["id_bronce"]), set()).add(str(f._mapping["estado"] or "").upper())
 
+                # 2) Devolver a CARGADO las filas RECHAZADAS.
+                for destino in destinos:
                     resultado = con.execute(
                         text(f"""
-                            UPDATE {tabla_sql}
+                            UPDATE {destino['tabla']}
                             SET Estado_Carga = 'CARGADO'
-                            WHERE {pk_sql} IN ({placeholders})
+                            WHERE {destino['pk']} IN ({placeholders})
                               AND Estado_Carga = 'RECHAZADO'
                         """),
                         params_ids,
                     )
-                    n = resultado.rowcount
-                    reinyectados += n
-                    detalle.append(f"✅ {tabla_sql}: {n} registros reactivados de {len(ids)} candidatos.")
-
                     log.info(
                         "Reinyección completada para tabla",
-                        extra={"tabla": tabla_sql, "actualizados": n, "candidatos": len(ids)},
+                        extra={"tabla": destino["tabla"], "actualizados": resultado.rowcount, "candidatos": len(ids)},
                     )
+
+                # 3) Clasificar cada caso y decidir cuáles se consumen.
+                a_marcar: list[int] = []
+                n_reinyectados = n_ya = 0
+                for reg in regs:
+                    id_o = int(reg["id_registro_origen"])
+                    est = estados.get(id_o)
+                    if not est:
+                        omitidos += 1
+                        detalle.append(f"⚠️ Caso #{reg['id_cuarentena']}: el ID {id_o} no existe en {nombres} — omitido.")
+                    elif "RECHAZADO" in est:
+                        n_reinyectados += 1
+                        a_marcar.append(int(reg["id_cuarentena"]))
+                    elif est <= _YA_REINYECTADOS:
+                        n_ya += 1
+                        a_marcar.append(int(reg["id_cuarentena"]))
+                    else:
+                        omitidos += 1
+                        detalle.append(
+                            f"⚠️ Caso #{reg['id_cuarentena']}: Estado_Carga {'/'.join(sorted(est))} en {nombres} — omitido."
+                        )
+                reinyectados += n_reinyectados
+                ya_en_cola += n_ya
+                if n_reinyectados:
+                    detalle.append(f"✅ {nombres}: {n_reinyectados} registros reactivados de {len(regs)} candidatos.")
+                if n_ya:
+                    detalle.append(f"ℹ️ {nombres}: {n_ya} registros ya estaban cargados o procesados; no hizo falta reactivarlos.")
+
+                # 4) Consumir los casos reinyectados para que no vuelvan a salir como candidatos.
+                if a_marcar:
+                    marc = ", ".join(f":c_{i}" for i in range(len(a_marcar)))
+                    params_marc = {f"c_{i}": v for i, v in enumerate(a_marcar)}
+                    params_marc["tabla_origen"] = regs[0]["tabla_origen"]
+                    r = con.execute(
+                        text(f"""
+                            UPDATE MDM.Cuarentena
+                            SET Estado = 'REINYECTADO'
+                            WHERE Estado = 'RESUELTO'
+                              AND Tabla_Origen = :tabla_origen
+                              AND ID_Cuarentena IN ({marc})
+                        """),
+                        params_marc,
+                    )
+                    marcados += int(r.rowcount or 0)
 
     except SQLAlchemyError:
         log.exception("Error durante reinyección en Bronce")
         raise ErrorBaseDatos()
 
-    return {"reinyectados": reinyectados, "omitidos": omitidos, "detalle": detalle}
+    return {"reinyectados": reinyectados, "ya_en_cola": ya_en_cola, "omitidos": omitidos, "marcados": marcados, "detalle": detalle}
 
 
 def contar_candidatos_reinyeccion(tabla_filtro: str | None = None) -> int:

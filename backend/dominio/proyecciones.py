@@ -35,9 +35,80 @@ ID_ESTADO_MAP = {
 PLANTAS_POR_PUNTO = 10
 _TOLERANCIA_SUMA = 1e-6
 
+DEFAULT_CONSTANTES_BIOLOGICAS: dict[str, object] = {
+    "plantas_por_punto": PLANTAS_POR_PUNTO,
+    "decay_factor": {str(w): float(DECAY_FACTOR[w]) for w in range(1, 7)},
+    "delta_productivas": {str(w): float(DELTA_PRODUCTIVAS[w]) for w in range(1, 7)},
+}
+
 
 class ErrorValidacionProyeccion(ValueError):
     """Parámetros de un escenario de proyección inválidos."""
+
+
+def _normalizar_mapa_semanal(
+    mapa: object,
+    nombre: str,
+    minimo: float,
+    maximo: float,
+) -> dict[str, float]:
+    if not isinstance(mapa, Mapping):
+        raise ErrorValidacionProyeccion(f"{nombre}: debe ser un objeto con semanas 1 a 6.")
+    normalizado: dict[int, float] = {}
+    for clave, valor in mapa.items():
+        if type(clave) is int and 1 <= clave <= 6:
+            semana = clave
+        elif isinstance(clave, str) and clave in {"1", "2", "3", "4", "5", "6"}:
+            semana = int(clave)
+        else:
+            raise ErrorValidacionProyeccion(f"{nombre}: las semanas deben estar entre 1 y 6.")
+        if semana in normalizado:
+            raise ErrorValidacionProyeccion(f"{nombre}: contiene una semana repetida.")
+        numero = _numero_finito(valor, f"{nombre}.W{semana}")
+        if not minimo <= numero <= maximo:
+            raise ErrorValidacionProyeccion(
+                f"{nombre}.W{semana}: fuera del rango [{minimo}, {maximo}]."
+            )
+        normalizado[semana] = numero
+    if len(normalizado) != 6:
+        raise ErrorValidacionProyeccion(f"{nombre}: debe definir exactamente las semanas 1 a 6.")
+    return {str(w): normalizado[w] for w in range(1, 7)}
+
+
+def normalizar_constantes_biologicas(raw: object) -> dict[str, object]:
+    """Valida y normaliza PLANTAS_POR_PUNTO, DECAY_FACTOR y DELTA_PRODUCTIVAS."""
+    if not isinstance(raw, Mapping):
+        raise ErrorValidacionProyeccion("Las constantes biológicas deben ser un objeto.")
+    plantas_raw = raw.get("plantas_por_punto")
+    if isinstance(plantas_raw, bool) or not isinstance(plantas_raw, (int, float)):
+        raise ErrorValidacionProyeccion("plantas_por_punto: debe ser un entero entre 1 y 1000.")
+    if isinstance(plantas_raw, float) and (not math.isfinite(plantas_raw) or not plantas_raw.is_integer()):
+        raise ErrorValidacionProyeccion("plantas_por_punto: debe ser un entero entre 1 y 1000.")
+    plantas = int(plantas_raw)
+    if not 1 <= plantas <= 1000:
+        raise ErrorValidacionProyeccion("plantas_por_punto: fuera del rango [1, 1000].")
+
+    decay = _normalizar_mapa_semanal(raw.get("decay_factor"), "decay_factor", 0.0, 2.0)
+    delta = _normalizar_mapa_semanal(raw.get("delta_productivas"), "delta_productivas", -1.0, 1.0)
+    return {
+        "plantas_por_punto": plantas,
+        "decay_factor": decay,
+        "delta_productivas": delta,
+    }
+
+
+def _resolver_constantes_internas(
+    constantes: Mapping[str, object] | None,
+) -> tuple[int, dict[int, float], dict[int, float]]:
+    if constantes is None:
+        return PLANTAS_POR_PUNTO, DECAY_FACTOR, DELTA_PRODUCTIVAS
+    norm = normalizar_constantes_biologicas(constantes)
+    plantas = int(norm["plantas_por_punto"])  # type: ignore[arg-type]
+    decay_raw = norm["decay_factor"]  # type: ignore[assignment]
+    delta_raw = norm["delta_productivas"]  # type: ignore[assignment]
+    decay = {w: float(decay_raw[str(w)]) for w in range(1, 7)}  # type: ignore[index]
+    delta = {w: float(delta_raw[str(w)]) for w in range(1, 7)}  # type: ignore[index]
+    return plantas, decay, delta
 
 
 def _numero_finito(valor: object, nombre: str) -> float:
@@ -218,11 +289,15 @@ def lookup_peso_baya(
     return pesos
 
 
-def calcular_pct_productivas(s1: float) -> list[float]:
+def calcular_pct_productivas(
+    s1: float,
+    delta_productivas: Mapping[int, float] | None = None,
+) -> list[float]:
+    deltas = DELTA_PRODUCTIVAS if delta_productivas is None else delta_productivas
     res = [0.0] * 6
     curr = s1 if pd.notna(s1) else 0.0
     for w in range(1, 7):
-        delta = DELTA_PRODUCTIVAS.get(w, 0.0)
+        delta = deltas.get(w, 0.0)
         curr = min(1.0, max(0.0, curr + delta))
         res[w - 1] = curr
     return res
@@ -231,7 +306,9 @@ def calcular_pct_productivas(s1: float) -> list[float]:
 def kg_unidad_semana(
     conteo_estados: dict[int, float], matriz_cerrada: dict[str, list[float]],
     plantas: float, pesos_w: dict[int, float], pct_prod_w: list[float],
+    decay_factor: Mapping[int, float] | None = None,
 ) -> list[float]:
+    decay = DECAY_FACTOR if decay_factor is None else decay_factor
     kg_semanas = [0.0] * 6
     for w_idx in range(6):
         w_num = w_idx + 1
@@ -241,8 +318,48 @@ def kg_unidad_semana(
             if estado_nom and estado_nom in matriz_cerrada:
                 pct_mad = matriz_cerrada[estado_nom][w_idx]
                 sum_estados += cant * pct_mad * plantas * pesos_w[w_num] * pct_prod_w[w_idx]
-        kg_semanas[w_idx] = sum_estados * DECAY_FACTOR[w_num]
+        kg_semanas[w_idx] = sum_estados * decay[w_num]
     return kg_semanas
+
+
+def calcular_comparativo_semanal(
+    df_semanal: pd.DataFrame,
+    df_anterior: pd.DataFrame | None = None,
+) -> list[dict[str, object]]:
+    """Enriquece filas semanales con kg_anterior, pct_variacion y tendencia reales."""
+    if df_semanal.empty:
+        return []
+    anteriores: dict[int, float] = {}
+    if df_anterior is not None and not df_anterior.empty and "semana" in df_anterior.columns:
+        for _, row_ant in df_anterior.iterrows():
+            sem_ant = int(row_ant["semana"])
+            val_ant = float(row_ant.get("kg_anterior", 0.0) or 0.0)
+            if math.isfinite(val_ant) and val_ant >= 0.0:
+                anteriores[sem_ant] = val_ant
+
+    filas: list[dict[str, object]] = []
+    for _, r in df_semanal.iterrows():
+        sem = int(r["semana"])
+        kg_proy = float(r["kg_base"])
+        kg_ant = anteriores.get(sem, 0.0)
+        if kg_ant > 0.0:
+            pct_var = round(((kg_proy - kg_ant) / kg_ant) * 100.0, 2)
+            tendencia = "Alza" if pct_var > 0.5 else ("Baja" if pct_var < -0.5 else "Estable")
+        else:
+            pct_var = 0.0
+            tendencia = "Estable"
+        filas.append({
+            "semana": sem,
+            "semana_label": str(r["semana_label"]),
+            "fecha_semana": str(r["fecha_semana"]),
+            "kg_proyectados": kg_proy,
+            "kg_pesimista": float(r["kg_pesimista"]),
+            "kg_optimista": float(r["kg_optimista"]),
+            "kg_anterior": round(kg_ant, 2),
+            "pct_variacion": pct_var,
+            "tendencia": tendencia,
+        })
+    return filas
 
 
 def calcular_proyeccion(
@@ -253,11 +370,13 @@ def calcular_proyeccion(
     matriz_inputs: dict[str, dict[int, float | None]] | None = None,
     margen_pesimista: float = 0.9906,
     margen_optimista: float = 1.0107,
+    constantes: Mapping[str, object] | None = None,
 ) -> dict:
     """Calcula las seis semanas sin leer ni persistir datos externos."""
     fecha_base, matriz_inputs = preparar_parametros(
         id_tiempo, matriz_inputs, margen_pesimista, margen_optimista
     )
+    plantas_por_punto, decay_factor, delta_productivas = _resolver_constantes_internas(constantes)
     margen_pesimista = float(margen_pesimista)
     margen_optimista = float(margen_optimista)
     if df_conteo.empty:
@@ -289,7 +408,7 @@ def calcular_proyeccion(
         for _, row in group.iterrows():
             conteo_estados[row["id_estado"]] = (
                 conteo_estados.get(row["id_estado"], 0.0)
-                + row["total_organos"] / (puntos_val * PLANTAS_POR_PUNTO)
+                + row["total_organos"] / (puntos_val * plantas_por_punto)
             )
 
         p_row = df_plantas[df_plantas["id_geografia"] == id_geo]
@@ -307,9 +426,10 @@ def calcular_proyeccion(
 
         total_plantas_proy += num_plantas_total
         pesos_w = lookup_peso_baya(mod, var, df_pesos, sem_base, anio_base, id_fundo)
-        prod_w = calcular_pct_productivas(pct_prod_s1)
+        prod_w = calcular_pct_productivas(pct_prod_s1, delta_productivas=delta_productivas)
         kg_semanas = kg_unidad_semana(
-            conteo_estados, matriz_cerrada, num_plantas_total, pesos_w, prod_w
+            conteo_estados, matriz_cerrada, num_plantas_total, pesos_w, prod_w,
+            decay_factor=decay_factor,
         )
         for i, kg in enumerate(kg_semanas):
             w_num = i + 1

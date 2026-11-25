@@ -292,6 +292,33 @@ def listar_eventos_y_estado(
         return [], None
 
 
+def listar_ultimos_eventos(id_corrida: str, limite: int = 200) -> list[dict]:
+    """
+    Las últimas `limite` líneas de salida de una corrida (stdout y stderr del subproceso, ya mezclados), en orden cronológico.
+    Solo lectura. Sirve para ver por qué terminó una corrida con error sin abrir un canal SSE.
+    """
+    limite = max(1, min(int(limite), 1000))
+    try:
+        with obtener_engine().connect() as con:
+            filas = con.execute(
+                text("""
+                    SELECT TOP (:limite)
+                        ID_Evento    AS id_evento,
+                        Tipo         AS tipo,
+                        Mensaje      AS mensaje,
+                        Fecha_Evento AS fecha_evento
+                    FROM Control.Corrida_Evento WITH (NOLOCK)
+                    WHERE ID_Corrida = :id
+                    ORDER BY ID_Evento DESC
+                """),
+                {"id": id_corrida, "limite": limite},
+            ).fetchall()
+        return [dict(f._mapping) for f in reversed(filas)]
+    except SQLAlchemyError:
+        log.exception("Error al listar últimos eventos", extra={"id_corrida": id_corrida})
+        raise ErrorBaseDatos()
+
+
 def insertar_paso(id_corrida: str, nombre_paso: str, orden: int = 1) -> int:
     """Inserta un paso en Control.Corrida_Paso. Retorna el ID_Paso generado, o lanza ErrorBaseDatos."""
     try:

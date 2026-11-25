@@ -245,3 +245,53 @@ async def test_error_de_dominio_del_servicio_se_traduce_a_422(api_proyecciones, 
     _error_seguro(respuesta, 422)
     repositorio_http.extraer.assert_not_called()
     repositorio_http.guardar.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_constantes_http_get_y_put_con_validacion_y_rbac(api_proyecciones, repositorio_http):
+    aplicacion, usuario = api_proyecciones
+    repositorio_http.leer_matriz.return_value = None
+
+    lectura = await _peticion(aplicacion, "GET", "/constantes")
+    assert lectura.status_code == 200, lectura.text
+    assert lectura.json()["plantas_por_punto"] == 10
+
+    payload_ok = {
+        "plantas_por_punto": 12,
+        "decay_factor": {"1": 1.0, "2": 1.0, "3": 0.85, "4": 0.8, "5": 0.8, "6": 0.75},
+        "delta_productivas": {"1": 0.0, "2": 0.02, "3": 0.0, "4": -0.02, "5": 0.01, "6": 0.01},
+    }
+    guardado = await _peticion(aplicacion, "PUT", "/constantes", payload_ok)
+    assert guardado.status_code == 200, guardado.text
+    assert guardado.json()["plantas_por_punto"] == 12
+    repositorio_http.guardar_matriz.assert_called_once()
+
+    invalido = await _peticion(aplicacion, "PUT", "/constantes", {**payload_ok, "plantas_por_punto": 0})
+    _error_seguro(invalido, 422)
+
+    usuario.rol = "viewer"
+    prohibido = await _peticion(aplicacion, "PUT", "/constantes", payload_ok)
+    _error_seguro(prohibido, 403)
+
+
+@pytest.mark.asyncio
+async def test_simular_http_no_persiste_y_aplica_comparativo_anterior(
+    api_proyecciones, repositorio_http, monkeypatch,
+):
+    aplicacion, _ = api_proyecciones
+    df_ant = pd.DataFrame([{"semana": 1, "kg_anterior": 0.1}])
+    monkeypatch.setattr(servicio.repo, "extraer_proyeccion_anterior", Mock(return_value=df_ant))
+
+    respuesta = await _peticion(aplicacion, "POST", "/simular", {
+        "id_tiempo": 20260101,
+        "margen_pesimista": 0.9,
+        "margen_optimista": 1.1,
+    })
+    assert respuesta.status_code == 200, respuesta.text
+    cuerpo = respuesta.json()
+    assert len(cuerpo["df_semanal"]) == 6
+    assert cuerpo["df_semanal"][0]["kg_proyectados"] == 0.2
+    assert cuerpo["df_semanal"][0]["kg_anterior"] == 0.1
+    assert cuerpo["df_semanal"][0]["pct_variacion"] == 100.0
+    assert cuerpo["df_semanal"][0]["tendencia"] == "Alza"
+    repositorio_http.guardar.assert_not_called()

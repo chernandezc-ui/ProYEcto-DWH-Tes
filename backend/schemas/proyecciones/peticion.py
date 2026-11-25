@@ -3,7 +3,7 @@ from typing import Optional, Dict, Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from dominio.proyecciones import preparar_parametros
+from dominio.proyecciones import normalizar_constantes_biologicas, preparar_parametros
 
 class PeticionEjecutarProyeccion(BaseModel):
     id_tiempo: int = Field(..., description="ID del tiempo base (YYYYMMDD)")
@@ -16,6 +16,9 @@ class PeticionEjecutarProyeccion(BaseModel):
     variedad: Optional[str] = Field(None, description="Filtro opcional por variedad")
     condicion: Optional[str] = Field(None, description="Filtro opcional por condición")
     fundo: Optional[str] = Field(None, description="Filtro opcional por fundo")
+    constantes: Optional[Dict[str, Any]] = Field(
+        None, description="Constantes biológicas opcionales (PLANTAS_POR_PUNTO, DECAY_FACTOR, DELTA_PRODUCTIVAS)"
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -34,4 +37,6 @@ class PeticionEjecutarProyeccion(BaseModel):
         normalizados = dict(datos)
         if datos.get("matriz_inputs") is not None:
             normalizados["matriz_inputs"] = matriz_normalizada
+        if datos.get("constantes") is not None:
+            normalizados["constantes"] = normalizar_constantes_biologicas(datos["constantes"])
         return normalizados

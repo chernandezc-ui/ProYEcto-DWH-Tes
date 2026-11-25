@@ -371,66 +371,83 @@ def guardar_proyeccion(
     requeridas = {"id_geografia", "id_variedad"}
     if not requeridas.issubset(df_detalle.columns) or df_detalle[list(requeridas)].isna().any().any():
         raise ValueError("El detalle de proyeccion requiere IDs de geografia y variedad de origen.")
-    cache_tiempo = {}
 
-    def id_tiempo_para_fecha(f):
-        df = _ejecutar_query_df("SELECT TOP 1 ID_Tiempo FROM Silver.Dim_Tiempo WHERE Fecha = :f", {"f": f})
-        return int(df.iloc[0]["ID_Tiempo"]) if not df.empty else None
-
-    insertados = 0
-    saltados = 0
-    errores = []
     fecha_sistema = dt.datetime.now()
     fecha_cutoff = dt.datetime.strptime(str(id_tiempo_base), "%Y%m%d").date()
 
-    for _, row in df_detalle.iterrows():
-        id_geo = int(row["id_geografia"])
-        id_var = int(row["id_variedad"])
-        clave_geo = id_geo
-        var_nombre = str(row["variedad"])
+    # Guardado atómico en una sola transacción: evita persistencia parcial si falla una fila intermedia (R09).
+    sql_tiempo = text("SELECT TOP 1 ID_Tiempo FROM Silver.Dim_Tiempo WHERE Fecha = :f")
+    sql_merge = text(
+        """
+        MERGE Silver.Fact_Proyecciones AS dest
+        USING (SELECT :id_t AS ID_Tiempo, :id_g AS ID_Geografia, :id_v AS ID_Variedad, :id_e AS ID_Escenario) AS src
+          ON dest.ID_Tiempo = src.ID_Tiempo AND dest.ID_Geografia = src.ID_Geografia
+         AND dest.ID_Variedad = src.ID_Variedad AND dest.ID_Escenario = src.ID_Escenario
+        WHEN MATCHED THEN UPDATE SET
+            Kg_Proyectados = :kgb, Kg_Pesimista = :kgp, Kg_Optimista = :kgo,
+            Fecha_Cutoff = :fc, Fecha_Evento = :fe, Fecha_Sistema = :fs,
+            Version_Modelo = :ver, Estado_DQ = 'OK'
+        WHEN NOT MATCHED THEN INSERT (
+            ID_Tiempo, ID_Geografia, ID_Variedad, ID_Escenario, ID_Estado_Workflow,
+            Kg_Proyectados, Kg_Pesimista, Kg_Optimista, Fecha_Cutoff, Fecha_Evento, Fecha_Sistema,
+            Version_Modelo, Flag_Override, Estado_DQ
+        ) VALUES (
+            :id_t, :id_g, :id_v, :id_e, :id_wf, :kgb, :kgp, :kgo, :fc, :fe, :fs, :ver, 0, 'OK'
+        );
+        """
+    )
 
-        fecha_sem = row["fecha_semana"]
-        if hasattr(fecha_sem, "date"):
-            fecha_sem = fecha_sem.date()
-        if fecha_sem not in cache_tiempo:
-            cache_tiempo[fecha_sem] = id_tiempo_para_fecha(fecha_sem)
-        id_tiempo_sem = cache_tiempo[fecha_sem]
+    cache_tiempo: Dict[Any, Optional[int]] = {}
+    lote_params: List[Dict[str, Any]] = []
+    saltados = 0
+    errores: List[str] = []
 
-        if id_geo is None or id_var is None or id_tiempo_sem is None:
-            saltados += 1
-            continue
+    try:
+        with obtener_engine().begin() as con:
+            for _, row in df_detalle.iterrows():
+                id_geo = int(row["id_geografia"])
+                id_var = int(row["id_variedad"])
+                fecha_sem = row["fecha_semana"]
+                if hasattr(fecha_sem, "date"):
+                    fecha_sem = fecha_sem.date()
+                if fecha_sem not in cache_tiempo:
+                    res_t = con.execute(sql_tiempo, {"f": fecha_sem}).fetchone()
+                    cache_tiempo[fecha_sem] = int(res_t[0]) if res_t is not None else None
+                id_tiempo_sem = cache_tiempo[fecha_sem]
+                if id_tiempo_sem is None:
+                    saltados += 1
+                    errores.append(f"Dim_Tiempo sin registro para fecha {fecha_sem}")
+                    continue
 
-        try:
-            _ejecutar_comando(
-                """
-                MERGE Silver.Fact_Proyecciones AS dest
-                USING (SELECT :id_t AS ID_Tiempo, :id_g AS ID_Geografia, :id_v AS ID_Variedad, :id_e AS ID_Escenario) AS src
-                  ON dest.ID_Tiempo = src.ID_Tiempo AND dest.ID_Geografia = src.ID_Geografia
-                 AND dest.ID_Variedad = src.ID_Variedad AND dest.ID_Escenario = src.ID_Escenario
-                WHEN MATCHED THEN UPDATE SET
-                    Kg_Proyectados = :kgb, Kg_Pesimista = :kgp, Kg_Optimista = :kgo,
-                    Fecha_Cutoff = :fc, Fecha_Evento = :fe, Fecha_Sistema = :fs,
-                    Version_Modelo = :ver, Estado_DQ = 'OK'
-                WHEN NOT MATCHED THEN INSERT (
-                    ID_Tiempo, ID_Geografia, ID_Variedad, ID_Escenario, ID_Estado_Workflow,
-                    Kg_Proyectados, Kg_Pesimista, Kg_Optimista, Fecha_Cutoff, Fecha_Evento, Fecha_Sistema,
-                    Version_Modelo, Flag_Override, Estado_DQ
-                ) VALUES (
-                    :id_t, :id_g, :id_v, :id_e, :id_wf, :kgb, :kgp, :kgo, :fc, :fe, :fs, :ver, 0, 'OK'
-                );
-                """,
-                {
-                    "id_t": id_tiempo_sem, "id_g": id_geo, "id_v": id_var, "id_e": 4, "id_wf": 1,
-                    "kgb": float(row["kg_base"]), "kgp": float(row["kg_pesimista"]), "kgo": float(row["kg_optimista"]),
-                    "fc": fecha_cutoff, "fe": fecha_sem, "fs": fecha_sistema, "ver": "sixweek-manual-ui-v1",
-                }
-            )
-            insertados += 1
-        except Exception as exc:
-            errores.append(f"Mod={clave_geo} Var={var_nombre} Sem={fecha_sem}: {exc}")
-            saltados += 1
+                lote_params.append({
+                    "id_t": id_tiempo_sem,
+                    "id_g": id_geo,
+                    "id_v": id_var,
+                    "id_e": 4,
+                    "id_wf": 1,
+                    "kgb": float(row["kg_base"]),
+                    "kgp": float(row["kg_pesimista"]),
+                    "kgo": float(row["kg_optimista"]),
+                    "fc": fecha_cutoff,
+                    "fe": fecha_sem,
+                    "fs": fecha_sistema,
+                    "ver": "sixweek-manual-ui-v1",
+                })
 
-    return {"insertados": insertados, "saltados": saltados, "errores": errores}
+            if saltados > 0:
+                return {"insertados": 0, "saltados": saltados, "errores": errores}
+
+            for params_fila in lote_params:
+                con.execute(sql_merge, params_fila)
+
+        return {"insertados": len(lote_params), "saltados": 0, "errores": []}
+    except Exception as exc:
+        log.exception("Error en transacción atómica de guardar_proyeccion")
+        return {
+            "insertados": 0,
+            "saltados": len(df_detalle),
+            "errores": [f"Transacción revertida: {exc}"],
+        }
 
 def guardar_param_json(clave: str, payload_dict: dict, descripcion: str, modulo: str = "sixweek") -> bool:
     try:

@@ -187,3 +187,45 @@ def test_calculo_puro_vacio_y_validacion_incluso_sin_datos():
     assert resultado["kpis"] == {}
     with pytest.raises(dominio.ErrorValidacionProyeccion):
         dominio.calcular_proyeccion(*vacios, 20260229)
+
+
+def test_constantes_biologicas_validacion_y_calculo_parametrizado():
+    constantes = dominio.normalizar_constantes_biologicas({
+        "plantas_por_punto": 20,
+        "decay_factor": {1: 1.0, 2: 0.9, 3: 0.8, 4: 0.7, 5: 0.6, 6: 0.5},
+        "delta_productivas": {"1": 0.0, "2": 0.0, "3": 0.0, "4": 0.0, "5": 0.0, "6": 0.0},
+    })
+    assert constantes["plantas_por_punto"] == 20
+    assert constantes["decay_factor"]["2"] == 0.9
+
+    conteo = _conteos_dos_fundos().iloc[:1].copy()
+    plantas = pd.DataFrame([{"id_geografia": 101, "plantas_sampleadas": 100, "pct_productivas_s1": 1.0}])
+    pesos = pd.DataFrame([{"id_fundo": 1, "modulo": 1, "variedad": "V", "semana_iso": 2, "peso_baya_kg": 0.002}])
+    # Con plantas_por_punto=20 (el doble de 10), kg_base en W1 pasa de 0.2 a 0.1
+    res = dominio.calcular_proyeccion(conteo, plantas, pesos, 20260101, constantes=constantes)
+    assert res["df_semanal"].iloc[0]["kg_base"] == 0.1
+
+    for invalido in [
+        {"plantas_por_punto": True, "decay_factor": {}, "delta_productivas": {}},
+        {"plantas_por_punto": 0, "decay_factor": {str(w): 1 for w in range(1, 7)}, "delta_productivas": {str(w): 0 for w in range(1, 7)}},
+        {"plantas_por_punto": 10, "decay_factor": {"1": 3.0, "2": 1, "3": 1, "4": 1, "5": 1, "6": 1}, "delta_productivas": {str(w): 0 for w in range(1, 7)}},
+    ]:
+        with pytest.raises(dominio.ErrorValidacionProyeccion):
+            dominio.normalizar_constantes_biologicas(invalido)
+
+
+def test_calcular_comparativo_semanal_alza_baja_y_estable():
+    df_semanal = pd.DataFrame([
+        {"semana": 1, "semana_label": "W1", "fecha_semana": "2026-01-08", "kg_base": 120.0, "kg_pesimista": 110.0, "kg_optimista": 130.0},
+        {"semana": 2, "semana_label": "W2", "fecha_semana": "2026-01-15", "kg_base": 80.0, "kg_pesimista": 75.0, "kg_optimista": 85.0},
+        {"semana": 3, "semana_label": "W3", "fecha_semana": "2026-01-22", "kg_base": 100.0, "kg_pesimista": 95.0, "kg_optimista": 105.0},
+    ])
+    df_ant = pd.DataFrame([
+        {"semana": 1, "kg_anterior": 100.0},
+        {"semana": 2, "kg_anterior": 100.0},
+        {"semana": 3, "kg_anterior": 100.2},
+    ])
+    filas = dominio.calcular_comparativo_semanal(df_semanal, df_ant)
+    assert filas[0]["pct_variacion"] == 20.0 and filas[0]["tendencia"] == "Alza"
+    assert filas[1]["pct_variacion"] == -20.0 and filas[1]["tendencia"] == "Baja"
+    assert filas[2]["tendencia"] == "Estable"
