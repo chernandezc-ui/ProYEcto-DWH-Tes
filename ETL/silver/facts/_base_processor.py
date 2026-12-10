@@ -47,10 +47,8 @@ _log = logging.getLogger("ETL_Pipeline")
 
 
 class BaseFactProcessor:
-    # Niveles de calidad del circuit breaker (porcentaje de rechazo real sobre leídos)
-    LIMITE_WARNING = circuit_breaker.UMBRAL_WARNING_DEFAULT
-    LIMITE_ERROR = circuit_breaker.UMBRAL_ERROR_DEFAULT
-    LIMITE_CRITICO = circuit_breaker.UMBRAL_CRITICO_DEFAULT
+    # Los umbrales del circuit breaker se leen de Config.Parametros_Pipeline
+    # (BREAKER_*, con override opcional por fact): ver utils/circuit_breaker.py.
 
     def __init__(self, engine: Engine, tabla_origen: str, tabla_destino: str, columna_id: str = None):
         self.engine = engine
@@ -621,7 +619,7 @@ class BaseFactProcessor:
         if not lista_dicts:
             return
 
-        _log.info(f"DEBUG: Comenzando _ejecutar_insercion_masiva_segura para {len(lista_dicts)} registros...")
+        _log.debug(f"Comenzando _ejecutar_insercion_masiva_segura para {len(lista_dicts)} registros...")
 
         # 0. Inyección automática de ID_Campana (Nueva Arquitectura)
         if any('ID_Campana' not in row for row in lista_dicts):
@@ -647,7 +645,7 @@ class BaseFactProcessor:
                 
                 lista_dicts.append(row)
 
-        _log.info("DEBUG: Inyección ID_Campana terminada. Iniciando limpieza duplicados internos...")
+        _log.debug("Inyección ID_Campana terminada. Iniciando limpieza duplicados internos...")
         # 1. Deduplicación interna en memoria (para evitar IntegrityError en el INSERT final)
         lista_dicts_limpia = self._limpiar_duplicados_internos(lista_dicts)
         
@@ -672,7 +670,7 @@ class BaseFactProcessor:
             for row in lista_dicts_limpia
         ]
 
-        _log.info("DEBUG: Conversión de tipos Python terminada. Listando cols y tipos SQL...")
+        _log.debug("Conversión de tipos Python terminada. Listando cols y tipos SQL...")
         conexion = contexto._conexion_activa()
         todas_cols = list(lista_dicts_limpia[0].keys())
 
@@ -708,8 +706,16 @@ class BaseFactProcessor:
         columnas_dest = [c for c in todas_cols if c != 'id_origen_rastreo' and not c.endswith('_Virtual') and not c.startswith('_') and c in columnas_reales]
 
         tiebreaker = getattr(self, 'columna_tiebreaker_timestamp', None)
+        if tiebreaker and tiebreaker not in columnas_reales:
+            # Sin columna homónima en destino no hay contra qué comparar: se usa
+            # el camino sin MERGE (duplicados externos se descartan).
+            _log.warning(
+                f"[{self.tabla_destino}] tiebreaker '{tiebreaker}' no existe en destino; "
+                f"se omite el MERGE 'último timestamp gana'."
+            )
+            tiebreaker = None
 
-        _log.info(f"DEBUG: Preparando inserción en chunks de 50000 para tabla real. Cols destino: {len(columnas_dest)}")
+        _log.debug(f"Preparando inserción en chunks de 50000 para tabla real. Cols destino: {len(columnas_dest)}")
         # Hacemos chunking físico (lotes de 50,000 registros) para evitar bloqueos y consumo excesivo en tempdb/SQL Server
         chunk_size = 50000
         for chunk_idx in range(0, len(lista_dicts_limpia), chunk_size):
@@ -717,7 +723,7 @@ class BaseFactProcessor:
             if not chunk_batch:
                 continue
 
-            _log.info(f"DEBUG: Ejecutando chunk {chunk_idx // chunk_size + 1}...")
+            _log.debug(f"Ejecutando chunk {chunk_idx // chunk_size + 1}...")
             # Asegurar de eliminar la tabla temporal por si quedó colgada de alguna iteración previa
             conexion.execute(text(f"IF OBJECT_ID('tempdb..{nombre_temp}') IS NOT NULL DROP TABLE {nombre_temp}"))
 
@@ -736,7 +742,7 @@ class BaseFactProcessor:
                     MERGE {self.tabla_destino} AS dest
                     USING {nombre_temp} AS src
                     ON ({clausula_on_src})
-                    WHEN MATCHED AND ISNULL(src.[{tiebreaker}], '19000101') > ISNULL(dest.[Fecha_Sistema], '19000101')
+                    WHEN MATCHED AND ISNULL(src.[{tiebreaker}], '19000101') > ISNULL(dest.[{tiebreaker}], '19000101')
                         THEN UPDATE SET {col_update}
                     WHEN NOT MATCHED BY TARGET
                         THEN INSERT ({col_insert_list}) VALUES ({col_values_list})
@@ -847,6 +853,45 @@ class BaseFactProcessor:
                     return val
         return None
 
+    def _rechazar_filas_nulas(
+        self,
+        filas: pd.DataFrame,
+        col_id_origen: str,
+        columna: str,
+        motivo: str,
+        col_valor: str | None = None,
+        tipo_regla: str = 'DQ',
+    ) -> None:
+        """
+        Rechaza filas cuyo dato obligatorio llegó vacío, para que no se pierdan
+        sin rastro: quedan RECHAZADO en Bronce y cuentan en el circuit breaker.
+
+        Si la fila ya tiene un registro en cuarentena (p. ej. variedad que el
+        homologador envió a cuarentena) solo se marca el rechazo, sin crear un
+        segundo registro de cuarentena para el mismo ID.
+        """
+        ids_en_cuarentena = {
+            c.get('id_registro_origen') for c in self.resumen.get('cuarentena', [])
+        }
+        for _, r in filas.iterrows():
+            id_orig = int(r[col_id_origen])
+            valor = r.get(col_valor) if col_valor else None
+            if valor is not None and pd.isna(valor):
+                valor = None
+            if id_orig in ids_en_cuarentena:
+                self.resumen['rechazados'] = self.resumen.get('rechazados', 0) + 1
+                self.resumen['rechazados_ids'].append({
+                    'id': id_orig,
+                    'es_duplicado_externo': False,
+                    'es_duplicado_interno': False,
+                })
+                self.ids_rechazados.append(id_orig)
+            else:
+                self.registrar_rechazo(
+                    id_orig, columna=columna, valor=valor,
+                    motivo=motivo, tipo_regla=tipo_regla,
+                )
+
     def resolver_dimensiones_batch(
         self,
         df: pd.DataFrame,
@@ -879,6 +924,15 @@ class BaseFactProcessor:
             col_id_origen = 'ID_Registro_Origen'
 
         # --- 1. RESOLVER FECHA ---
+        # Las filas sin fecha no entran en el loop de valores únicos (dropna) y
+        # antes se descartaban en silencio al filtrar por ID_Tiempo.
+        nulos_fecha = df_valid[df_valid[col_fecha].isna()]
+        if not nulos_fecha.empty:
+            self._rechazar_filas_nulas(
+                nulos_fecha, col_id_origen,
+                columna=col_fecha, motivo='Fecha vacia',
+            )
+
         raw_fechas = df_valid[col_fecha].dropna().unique()
         mapeo_fechas = {}
         for raw_f in raw_fechas:
@@ -930,6 +984,16 @@ class BaseFactProcessor:
                     mapeo_vars[rv] = None
                 else:
                     mapeo_vars[rv] = id_var
+
+            # Variedad vacía o que el homologador dejó sin canónica (cuarentena):
+            # antes se filtraba en silencio y la fila quedaba CARGADO para siempre.
+            nulos_variedad = df_valid[df_valid[col_var_lookup].isna()]
+            if not nulos_variedad.empty:
+                self._rechazar_filas_nulas(
+                    nulos_variedad, col_id_origen,
+                    columna='Variedad_Raw', motivo='Variedad vacia o sin homologar',
+                    col_valor=col_variedad, tipo_regla='MDM',
+                )
             df_valid['ID_Variedad'] = df_valid[col_var_lookup].map(lambda x: mapeo_vars.get(x))
             df_valid = df_valid[df_valid['ID_Variedad'].notna()]
 
@@ -967,8 +1031,8 @@ class BaseFactProcessor:
             'cama': cama_series
         }, index=df_valid.index)
 
-        from mdm.lookup import _geo_token, _geo_nombre_token, FUNDO_DEFECTO
-        df_geo_keys['f_tok'] = df_geo_keys['fundo'].map(lambda x: _geo_nombre_token(x) or FUNDO_DEFECTO)
+        from mdm.lookup import _geo_token, _geo_nombre_token, fundo_defecto
+        df_geo_keys['f_tok'] = df_geo_keys['fundo'].map(lambda x: _geo_nombre_token(x) or fundo_defecto())
         df_geo_keys['s_tok'] = df_geo_keys['sector'].map(_geo_nombre_token)
         df_geo_keys['m_tok'] = df_geo_keys['modulo'].map(_geo_token)
         df_geo_keys['t_tok'] = df_geo_keys['turno'].map(_geo_token)
@@ -1044,11 +1108,11 @@ class BaseFactProcessor:
         unique_ids_rechazados = len(set(r['id'] for r in rechazos_reales))
         
         total_leidos = self.resumen.get('leidos', 0)
+        # Umbrales vigentes de esta fact (Config.Parametros_Pipeline, BREAKER_*).
+        umbrales = circuit_breaker.resolver_umbrales(self.tabla_destino.split('.')[-1])
         breaker = circuit_breaker.evaluar(
             total_leidos, unique_ids_rechazados,
-            umbrales=circuit_breaker.UmbralesCircuitBreaker(
-                warning=self.LIMITE_WARNING, error=self.LIMITE_ERROR, critico=self.LIMITE_CRITICO,
-            ),
+            umbrales=umbrales,
             tabla=self.tabla_destino,
         )
         porcentaje_rechazo = breaker.porcentaje_rechazo
@@ -1063,8 +1127,14 @@ class BaseFactProcessor:
         # esquema enmascarado, o estado de carga mal marcado. Antes esto pasaba
         # inadvertido (caso Tasa_Crecimiento: 418K leidos -> 0 Silver). Se emite
         # ERROR visible y se expone una bandera para el orquestador/auditoria.
+        # Una corrida que solo ACTUALIZA filas existentes (MERGE "último gana")
+        # tiene insertados == 0 sin que haya pérdida: no debe disparar la alerta.
+        actualizados_total = self.resumen.get('actualizados_por_tiebreaker', 0)
         posible_perdida_silenciosa = (
-            total_leidos >= 50 and insertados_total == 0 and unique_ids_rechazados == 0
+            total_leidos >= umbrales.min_muestra
+            and insertados_total == 0
+            and actualizados_total == 0
+            and unique_ids_rechazados == 0
         )
         if posible_perdida_silenciosa:
             _log.error(
@@ -1085,6 +1155,7 @@ class BaseFactProcessor:
             'Tabla_Destino': self.tabla_destino,
             'Filas_Leidas_Bronce': total_leidos,
             'Filas_Insertadas': self.resumen.get('insertados', 0),
+            'Filas_Actualizadas': actualizados_total,
             'Nuevos_Casos_Cuarentena': unique_ids_rechazados,
             'cuarentena': self.resumen.get('cuarentena', []),
             'Bloqueo_Integridad': breaker.nivel == "WARNING",  # Contrato legado, conservar compatibilidad

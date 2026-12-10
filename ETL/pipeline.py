@@ -10,7 +10,9 @@ Uso:
 """
 
 import argparse
+import json
 import sys
+import time
 from datetime import datetime
 
 from sqlalchemy import text
@@ -25,7 +27,6 @@ from bronce.cargador import ejecutar_carga_bronce
 from mdm.lookup import limpiar_cache as limpiar_lookup
 
 from silver.dims.dim_personal import cargar_dim_personal
-from silver.dims.dim_geografia import cargar_dim_geografia
 from silver.dims.dim_geografia_v2 import cargar_dim_geografia_v2
 
 from silver.facts.fact_cosecha_sap import cargar_fact_cosecha_sap
@@ -44,7 +45,12 @@ from silver.facts.fact_ciclo_poda import cargar_fact_ciclo_poda
 from silver.facts.fact_evaluacion_vegetativa import cargar_fact_evaluacion_vegetativa
 from silver.facts.fact_areas_plantas import cargar_fact_areas_plantas
 
-from gold.marts import refrescar_marts_seleccionados, refrescar_todos_los_marts
+from gold.marts import (
+    FUNCIONES_MARTS,
+    marts_bloqueados_por_fallas,
+    refrescar_marts_seleccionados,
+    refrescar_todos_los_marts,
+)
 from auditoria.log import registrar_inicio, registrar_fin
 from utils.ejecucion import (
     DEPENDENCIA_DIM_GEOGRAFIA,
@@ -92,28 +98,60 @@ class PrettyConsoleFormatter(logging.Formatter):
 
         return f"{color}[{ts}] [{record.levelname}] {msg}{reset}"
 
+class JsonLineFormatter(logging.Formatter):
+    """Una línea JSON válida por registro (escapa comillas, saltos de línea y tracebacks)."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload = {
+            "timestamp": self.formatTime(record),
+            "level": record.levelname,
+            "service": "acp-etl",
+            "message": record.getMessage(),
+        }
+        if record.exc_info:
+            payload["exception"] = self.formatException(record.exc_info)
+        return json.dumps(payload, ensure_ascii=False, default=str)
+
+
+_PREFIJO_EVENTO_ESTRUCTURADO = "@@ACP_EVENT "
+_STDOUT_EVENT_LOCK = threading.Lock()
+
+
+def _emitir_evento_estructurado(payload: dict) -> None:
+    """Emite una línea JSON estructurada para telemetría concurrente del runner."""
+    linea = _PREFIJO_EVENTO_ESTRUCTURADO + json.dumps(payload, ensure_ascii=False, default=str)
+    with _STDOUT_EVENT_LOCK:
+        print(linea, flush=True)
+
+
 def setup_etl_logger():
+    """Configura solo consola en import para evitar side-effects en --help o tests."""
     logger = logging.getLogger("ETL_Pipeline")
     logger.setLevel(logging.INFO)
-    
-    # Prevenir que agregue multiples handlers si se llama varias veces
+
     if logger.handlers:
         return logger
 
-    # 1. Consola Bonita
     stream_handler = logging.StreamHandler(sys.stdout)
     stream_handler.setFormatter(PrettyConsoleFormatter())
     logger.addHandler(stream_handler)
+    return logger
 
-    # 2. JSON con timestamp para auditoria — preserva historial de runs (O-3)
+
+def activar_log_archivo() -> Path | None:
+    """Adjunta el FileHandler JSON de auditoría al iniciar una ejecución real."""
+    logger = setup_etl_logger()
+    for handler in logger.handlers:
+        if isinstance(handler, logging.FileHandler):
+            return Path(handler.baseFilename)
+
     try:
         log_dir = Path("logs")  # relativo a CWD — ejecutar desde raíz del ETL/
         log_dir.mkdir(exist_ok=True)
         ts_nombre = datetime.now().strftime("%Y%m%d_%H%M%S")
         ruta_run = log_dir / f"etl_{ts_nombre}.json"
         file_handler = logging.FileHandler(ruta_run, mode='w', encoding='utf-8')
-        fmt = '{"timestamp": "%(asctime)s", "level": "%(levelname)s", "service": "acp-etl", "message": "%(message)s"}'
-        file_handler.setFormatter(logging.Formatter(fmt))
+        file_handler.setFormatter(JsonLineFormatter())
         logger.addHandler(file_handler)
 
         # Enlace rápido etl_last_run.json → archivo más reciente
@@ -123,16 +161,16 @@ def setup_etl_logger():
                 dest_link.unlink()
             dest_link.symlink_to(ruta_run.name)
         except (OSError, NotImplementedError):
-            # En Windows sin permisos de symlink, copiar el archivo como fallback
             try:
                 import shutil
                 shutil.copy2(str(ruta_run), str(dest_link))
             except Exception:
                 logger.warning("No se pudo crear enlace ni copia de %s → %s", ruta_run, dest_link)
+        return ruta_run
     except Exception as error:
         logger.warning("No se pudo crear file_handler de auditoria: %s", error)
+        return None
 
-    return logger
 
 etl_logger = setup_etl_logger()
 
@@ -140,6 +178,10 @@ def _imprimir(msg: str = ""):
     txt = str(msg).strip()
     if txt and not txt.startswith("=="):
         etl_logger.info(txt)
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
 
 
 
@@ -181,7 +223,10 @@ def _validar_tabla(tabla: str) -> None:
         raise ValueError(f"Tabla '{tabla}' no está en el catálogo de facts permitidos.")
 
 
-DEFAULT_CAMA_MIN_PERMITIDA = 0        # mínimo lógico de camas por geografía
+TOTAL_PASOS_COMPLETO = 13   # pasos que numera ejecutar(); ver llamadas a avanzar()
+MAX_WORKERS_FACTS = 4       # facts en paralelo (el trabajo real es E/S contra SQL Server)
+
+DEFAULT_CAMA_MIN_PERMITIDA = 0       # mínimo lógico de camas por geografía
 DEFAULT_CAMA_MAX_PERMITIDA = 100      # máximo operacional; valores mayores se rechazan
 DEFAULT_MAX_CAMAS_POR_GEOGRAFIA = 100  # límite de camas distintas permitidas por unidad geográfica
 DEFAULT_SP_CAMA_MODO_APLICAR = 1      # 1 = aplicar cambios en BD; 0 = dry-run solo lectura
@@ -247,11 +292,12 @@ def _cargar_configuracion_operativa() -> dict:
     }
 
 
-def _gold_debe_bloquearse(
+def _marts_omitidos(
     facts_con_error: list[str] | tuple[str, ...],
     facts_bloqueantes_gold: list[str] | tuple[str, ...],
-) -> bool:
-    return bool(set(facts_con_error).intersection(facts_bloqueantes_gold))
+) -> set[str]:
+    """Marts Gold que no deben refrescarse por fallas en facts bloqueantes que los alimentan."""
+    return marts_bloqueados_por_fallas(facts_con_error, facts_bloqueantes_gold)
 
 
 def _estado_calidad_cama_bloqueante(
@@ -364,26 +410,6 @@ def _ejecutar_sp_validar_camas(
 def _ejecutar_sp_sincronizar_campanas(engine) -> None:
     with engine.begin() as conexion:
         conexion.execute(text("EXEC Silver.sp_Sincronizar_Periodos_Campana"))
-
-
-def _sincronizar_bridges_geografia(engine) -> None:
-    sps = [
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Vegetativa;",
-        "EXEC MDM.usp_Popular_Bridge_Geo_Campana_Condicion_Cosecha;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Conteo_Fenologico;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Evaluacion_Pesos;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Censo_Plantas;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Floracion;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Fisiologia;",
-        "EXEC MDM.usp_Popular_Bridge_Geografia_Campana_Tasa_Crecimiento;"
-    ]
-    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as conexion:
-        for sp in sps:
-            try:
-                conexion.execute(text(sp))
-            except Exception as e:
-                # If a specific SP fails, log it and continue so the rest can run
-                _imprimir(f'  [ADVERTENCIA] Fallo al ejecutar {sp}: {e}')
 
 
 def _obtener_contexto_sql(engine) -> dict:
@@ -549,6 +575,15 @@ def _registrar_errores_resumen(resumen: dict, errores: list[str]) -> None:
 def _ejecutar_fact(nombre: str, tabla_destino: str, funcion, engine, resumen: dict) -> str | None:
     id_log = registrar_inicio(tabla_destino, f'PIPELINE_FACT:{nombre}')
     r = {'insertados': 0, 'rechazados': 0, 'cuarentena': []}
+    fin_registrado = False
+    inicio_fact = time.perf_counter()
+    orden_fact = int((CATALOGO_FACTS.get(nombre) or {}).get('orden') or 0)
+    _emitir_evento_estructurado({
+        'tipo': 'fact_inicio',
+        'fact': nombre,
+        'tabla_destino': tabla_destino,
+        'orden': orden_fact,
+    })
 
     try:
         r = funcion(engine)
@@ -582,6 +617,7 @@ def _ejecutar_fact(nombre: str, tabla_destino: str, funcion, engine, resumen: di
                 'rechazadas': r.get('rechazados', 0),
                 'mensaje': mensaje_breaker,
             })
+            fin_registrado = True  # los except de abajo no deben sobrescribirlo
             if nivel_breaker == 'CRITICO':
                 raise ErrorCircuitBreakerCritico(mensaje_breaker)
             raise ErrorCircuitBreakerError(mensaje_breaker)
@@ -593,15 +629,40 @@ def _ejecutar_fact(nombre: str, tabla_destino: str, funcion, engine, resumen: di
             'rechazadas': r.get('rechazados', 0),
             'mensaje': '',
         })
+        fin_registrado = True
+        _emitir_evento_estructurado({
+            'tipo': 'fact_fin',
+            'fact': nombre,
+            'tabla_destino': tabla_destino,
+            'estado': 'OK',
+            'leidos': r.get('leidos', 0),
+            'insertados': r.get('insertados', 0),
+            'rechazados': r.get('rechazados', 0),
+            'tasa_rechazo_pct': r.get('tasa_rechazo_pct', 0.0),
+            'duracion_seg': round(time.perf_counter() - inicio_fact, 2),
+            'mensaje': '',
+        })
         return None
     except ErrorCircuitBreakerCritico as error:
         # Rechazo >= LIMITE_CRITICO: abortar el pipeline completo, no continuar
         _imprimir(f'  CIRCUIT BREAKER CRITICO en {nombre}: {error}')
         resumen[f'{nombre} CIRCUIT_BREAKER'] = str(error)
-        registrar_fin(id_log, {
-            'estado': 'CB_CRITICO',  # Auditoria.Log_Carga.Estado_Proceso VARCHAR(20)
-            'filas': 0,
-            'rechazadas': r.get('rechazados', 0),
+        if not fin_registrado:
+            registrar_fin(id_log, {
+                'estado': 'CB_CRITICO',  # Auditoria.Log_Carga.Estado_Proceso VARCHAR(20)
+                'filas': 0,
+                'rechazadas': r.get('rechazados', 0),
+                'mensaje': str(error),
+            })
+        _emitir_evento_estructurado({
+            'tipo': 'fact_fin',
+            'fact': nombre,
+            'tabla_destino': tabla_destino,
+            'estado': 'CB_CRITICO',
+            'leidos': r.get('leidos', 0),
+            'insertados': r.get('insertados', 0),
+            'rechazados': r.get('rechazados', 0),
+            'duracion_seg': round(time.perf_counter() - inicio_fact, 2),
             'mensaje': str(error),
         })
         raise
@@ -614,13 +675,100 @@ def _ejecutar_fact(nombre: str, tabla_destino: str, funcion, engine, resumen: di
         _imprimir(f'  ERROR en {mensaje_error}')
         _imprimir(_tb.format_exc())
         resumen[f'{nombre} ERROR'] = descripcion
-        registrar_fin(id_log, {
+        if not fin_registrado:
+            registrar_fin(id_log, {
+                'estado': 'ERROR',
+                'filas': 0,
+                'rechazadas': r.get('rechazados', 0),
+                'mensaje': descripcion,
+            })
+        _emitir_evento_estructurado({
+            'tipo': 'fact_fin',
+            'fact': nombre,
+            'tabla_destino': tabla_destino,
             'estado': 'ERROR',
-            'filas': 0,
-            'rechazadas': r.get('rechazados', 0),
+            'leidos': r.get('leidos', 0),
+            'insertados': r.get('insertados', 0),
+            'rechazados': r.get('rechazados', 0),
+            'duracion_seg': round(time.perf_counter() - inicio_fact, 2),
             'mensaje': descripcion,
         })
         return mensaje_error
+
+
+def _ejecutar_facts_en_paralelo(
+    engine,
+    facts: dict,
+    resumen: dict,
+    errores_pipeline: list[str],
+    facts_con_error: list[str],
+    max_workers: int | None = None,
+) -> ErrorCircuitBreakerCritico | None:
+    """
+    Ejecuta facts en un pool de hilos. Devuelve el ErrorCircuitBreakerCritico
+    si alguna lo disparó (None si no).
+
+    Ante un breaker CRITICO se cancelan las facts que aún no empezaron; las que
+    ya corren terminan y confirman su transacción. En ambos casos el resultado
+    de cada hilo (resumen, errores) se conserva: antes la excepción salía del
+    pool sin mezclar nada y los demás hilos seguían cargando sin dejar rastro.
+    """
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    max_workers = max_workers or MAX_WORKERS_FACTS
+    lock = threading.Lock()
+    breaker_critico: ErrorCircuitBreakerCritico | None = None
+    no_ejecutadas: list[str] = []
+
+    def _ejecutar_fact_paralelo(nombre_f, meta_f):
+        thread_res: dict = {}
+        try:
+            err = _ejecutar_fact(
+                nombre_f, meta_f['tabla_destino'], meta_f['funcion'], engine, thread_res)
+            return nombre_f, err, thread_res, None
+        except ErrorCircuitBreakerCritico as error_cb:
+            return nombre_f, f'{nombre_f}: {error_cb}', thread_res, error_cb
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futuros = {executor.submit(_ejecutar_fact_paralelo, nf, mf): nf for nf, mf in facts.items()}
+        for futuro in as_completed(futuros):
+            nf = futuros[futuro]
+            if futuro.cancelled():
+                no_ejecutadas.append(nf)
+                continue
+            try:
+                _, err, thread_res, critico = futuro.result()
+            except Exception as ex:
+                _imprimir(f"  ERROR crítico en hilo de {nf}: {ex}")
+                errores_pipeline.append(f"{nf}: {ex}")
+                facts_con_error.append(nf)
+                continue
+            with lock:
+                resumen.update(thread_res)
+            if err:
+                errores_pipeline.append(err)
+                facts_con_error.append(nf)
+            if critico is not None and breaker_critico is None:
+                breaker_critico = critico
+                for pendiente in futuros:
+                    pendiente.cancel()
+
+    if no_ejecutadas:
+        resumen['Facts no ejecutadas (breaker critico)'] = ', '.join(sorted(no_ejecutadas))
+    return breaker_critico
+
+
+def _abortar_por_breaker_critico(
+    inicio: datetime,
+    resumen: dict,
+    errores_pipeline: list[str],
+    error: ErrorCircuitBreakerCritico,
+) -> None:
+    """Deja el resumen y los errores acumulados en el log antes de abortar."""
+    resumen['Pipeline abortado'] = 'CIRCUIT_BREAKER_CRITICO'
+    _registrar_errores_resumen(resumen, errores_pipeline)
+    _resumen_final(inicio, resumen)
+    raise error
 
 
 def ejecutar_reproceso_facts(
@@ -629,6 +777,7 @@ def ejecutar_reproceso_facts(
     refrescar_gold: bool = True,
     forzar_relectura_bronce: bool = True,
 ) -> None:
+    activar_log_archivo()
     inicio = _encabezado()
     engine = obtener_engine()
     plan = resolver_plan_reproceso(
@@ -706,13 +855,18 @@ def ejecutar_reproceso_facts(
 
     if plan['marts']:
         paso_actual += 1
-        if _gold_debe_bloquearse(facts_con_error, config_operativa['facts_bloqueantes_gold']):
+        omitidos = _marts_omitidos(facts_con_error, config_operativa['facts_bloqueantes_gold'])
+        marts_a_refrescar = [mart for mart in plan['marts'] if mart not in omitidos]
+        marts_omitidos = [mart for mart in plan['marts'] if mart in omitidos]
+        if marts_omitidos:
+            resumen['Gold marts omitidos'] = ', '.join(marts_omitidos)
+        if not marts_a_refrescar:
             _paso(paso_actual, total, 'Omitiendo Marts Gold por errores previos...')
             resumen['Gold estado'] = 'OMITIDO_POR_ERROR_EN_FACTS'
         else:
             _paso(paso_actual, total, 'Refrescando Marts Gold impactados...')
             try:
-                resumen_marts = refrescar_marts_seleccionados(engine, plan['marts'], resumen_etl=resumen, facts_bloqueantes=frozenset(config_operativa['facts_bloqueantes_gold']))
+                resumen_marts = refrescar_marts_seleccionados(engine, marts_a_refrescar)
                 for mart, valor in resumen_marts.items():
                     resumen[mart] = valor if isinstance(valor, int) else valor
             except Exception as error:
@@ -731,14 +885,21 @@ def ejecutar_reproceso_facts(
 
 
 def ejecutar() -> None:
+    activar_log_archivo()
     inicio = _encabezado()
     engine = obtener_engine()
-    total = 23
+    total = TOTAL_PASOS_COMPLETO
+    paso_actual = 0
     resumen = {}
     errores_pipeline: list[str] = []
     facts_con_error: list[str] = []
 
-    _paso(1, total, 'Verificando conexion SQL Server...')
+    def avanzar(descripcion: str) -> None:
+        nonlocal paso_actual
+        paso_actual += 1
+        _paso(paso_actual, total, descripcion)
+
+    avanzar('Verificando conexion SQL Server...')
     if not verificar_conexion():
         _imprimir('Sin conexion. Pipeline detenido.')
         sys.exit(1)
@@ -747,7 +908,7 @@ def ejecutar() -> None:
     resumen['Servidor SQL'] = contexto_sql.get('servidor')
     resumen['Base SQL'] = contexto_sql.get('base_datos')
 
-    _paso(2, total, 'Verificando esquema de objetos criticos en DB...')
+    avanzar('Verificando esquema de objetos criticos en DB...')
     try:
         from utils.verificacion_esquema import verificar_objetos_criticos
         verificar_objetos_criticos(engine)
@@ -755,12 +916,12 @@ def ejecutar() -> None:
         _imprimir(str(_e_esquema))
         raise ErrorEjecucionPipeline([f'Verificacion de esquema fallida: {_e_esquema}'])
 
-    _paso(3, total, 'Limpiando cache...')
+    avanzar('Limpiando cache...')
     limpiar_lookup()
     limpiar_params()
     config_operativa = _cargar_configuracion_operativa()
 
-    _paso(4, total, 'Cargando archivos Excel a Bronce...')
+    avanzar('Cargando archivos Excel a Bronce...')
     resultados_bronce = ejecutar_carga_bronce()
     resumen['Bronce archivos'] = len(resultados_bronce)
     resumen['Bronce filas'] = sum(r['filas'] for r in resultados_bronce)
@@ -780,18 +941,18 @@ def ejecutar() -> None:
             f'Bronce critico: {error_critico_bronce.get("mensaje", "")}'
         ])
 
-    _paso(5, total, 'Cargando Dim_Personal (SCD1)...')
+    avanzar('Cargando Dim_Personal (SCD1)...')
     r = cargar_dim_personal(engine)
     resumen['Dim_Personal insertados'] = r['insertados']
     resumen['Dim_Personal actualizados'] = r['actualizados']
 
-    _paso(6, total, 'Sincronizando Dim_Geografia (arquitectura catálogos)...')
+    avanzar('Sincronizando Dim_Geografia (arquitectura catálogos)...')
     r = cargar_dim_geografia_v2(engine)
     resumen['Dim_Geografia insertados'] = r.get('insertados', 0)
     resumen['Dim_Geografia cerrados'] = r.get('cerrados', 0)
     resumen['Dim_Geografia sin_cambios'] = r.get('sin_cambios', 0)
 
-    _paso(7, total, 'Sincronizando catalogo/bridge de cama via SP...')
+    avanzar('Sincronizando catalogo/bridge de cama via SP...')
     try:
         if tablas_bronce_ok & set(config_operativa['tablas_bronce_sp_cama']):
             bridge_antes = _contar_bridge_geografia_cama(engine)
@@ -827,7 +988,7 @@ def ejecutar() -> None:
         resumen['SP_Cama_Upsert ERROR'] = str(error)
         raise ErrorEjecucionPipeline([f'SP_Cama_Upsert: {error}']) from error
 
-    _paso(8, total, 'Validando calidad de cama via SP...')
+    avanzar('Validando calidad de cama via SP...')
     try:
         r = _ejecutar_sp_validar_camas(
             engine,
@@ -859,16 +1020,20 @@ def ejecutar() -> None:
     # 2. Ejecutar Fact_Ciclo_Poda secuencialmente primero
     if poda_meta:
         nombre = 'Fact_Ciclo_Poda'
-        numero = int(poda_meta['orden'])
         tabla_destino = poda_meta['tabla_destino']
         funcion = poda_meta['funcion']
-        _paso(numero, total, f'Cargando {nombre} (Secuencial)...')
-        error_fact = _ejecutar_fact(nombre, tabla_destino, funcion, engine, resumen)
+        avanzar(f'Cargando {nombre} (Secuencial)...')
+        try:
+            error_fact = _ejecutar_fact(nombre, tabla_destino, funcion, engine, resumen)
+        except ErrorCircuitBreakerCritico as error_cb:
+            errores_pipeline.append(f'{nombre}: {error_cb}')
+            _abortar_por_breaker_critico(inicio, resumen, errores_pipeline, error_cb)
         if error_fact:
             errores_pipeline.append(error_fact)
             facts_con_error.append(nombre)
+            avanzar('Sincronizando bridge de campanas via SP... (omitido: fallo Fact_Ciclo_Poda)')
         else:
-            _paso(10, total, 'Sincronizando bridge de campanas via SP...')
+            avanzar('Sincronizando bridge de campanas via SP...')
             try:
                 _ejecutar_sp_sincronizar_campanas(engine)
                 resumen['SP_Campanas_Sync'] = 'OK'
@@ -881,50 +1046,26 @@ def ejecutar() -> None:
 
     # 3. Ejecutar los hechos restantes en paralelo
     if resto_facts:
-        from concurrent.futures import ThreadPoolExecutor, as_completed
-        _imprimir(f"Cargando {len(resto_facts)} hechos en paralelo (max_workers=4)...")
-
-        _resumen_lock = threading.Lock()
-
-        def _ejecutar_fact_paralelo(nombre_f, meta_f):
-            thread_res = {}
-            err = _ejecutar_fact(nombre_f, meta_f['tabla_destino'], meta_f['funcion'], engine, thread_res)
-            return nombre_f, err, thread_res
-
-        with ThreadPoolExecutor(max_workers=4) as executor:
-            futuros = {executor.submit(_ejecutar_fact_paralelo, nf, mf): nf for nf, mf in resto_facts.items()}
-            for futuro in as_completed(futuros):
-                nf = futuros[futuro]
-                try:
-                    nombre_f, err, thread_res = futuro.result()
-                    with _resumen_lock:
-                        resumen.update(thread_res)
-                    if err:
-                        errores_pipeline.append(err)
-                        facts_con_error.append(nf)
-                except ErrorCircuitBreakerCritico:
-                    raise  # propagar circuit breaker sin atrapar
-                except Exception as ex:
-                    _imprimir(f"  ERROR crítico en hilo de {nf}: {ex}")
-                    errores_pipeline.append(f"{nf}: {ex}")
-                    facts_con_error.append(nf)
+        avanzar(f'Cargando {len(resto_facts)} hechos en paralelo (max_workers={MAX_WORKERS_FACTS})...')
+        breaker_critico = _ejecutar_facts_en_paralelo(
+            engine, resto_facts, resumen, errores_pipeline, facts_con_error,
+        )
+        if breaker_critico is not None:
+            _abortar_por_breaker_critico(inicio, resumen, errores_pipeline, breaker_critico)
 
 
-    if _gold_debe_bloquearse(facts_con_error, config_operativa['facts_bloqueantes_gold']):
-        _paso(22, total, 'Omitiendo Marts Gold por errores previos...')
+    omitidos = _marts_omitidos(facts_con_error, config_operativa['facts_bloqueantes_gold'])
+    todos_omitidos = all(mart in omitidos for mart in FUNCIONES_MARTS)
+
+    if todos_omitidos:
+        avanzar('Omitiendo Marts Gold por errores previos...')
         resumen['Gold estado'] = 'OMITIDO_POR_ERROR_EN_FACTS'
     else:
-        _paso(21, total, 'Sincronizando Bridges de Geografia y Campana...')
+        if omitidos:
+            resumen['Gold marts omitidos'] = ', '.join(sorted(omitidos))
+        avanzar('Refrescando Marts Gold...')
         try:
-            _sincronizar_bridges_geografia(engine)
-            resumen['Bridges Geografia'] = 'OK'
-        except Exception as error:
-            _imprimir(f'  ERROR sincronizando Bridges: {error}')
-            resumen['Bridges Geografia ERROR'] = str(error)
-
-        _paso(22, total, 'Refrescando Marts Gold...')
-        try:
-            resumen_marts = refrescar_todos_los_marts(engine, resumen_etl=resumen, facts_bloqueantes=frozenset(config_operativa['facts_bloqueantes_gold']))
+            resumen_marts = refrescar_todos_los_marts(engine, marts_omitidos=frozenset(omitidos))
             for mart, valor in resumen_marts.items():
                 resumen[mart] = valor if isinstance(valor, int) else valor
         except Exception as error:
@@ -933,7 +1074,7 @@ def ejecutar() -> None:
             resumen['Gold ERROR'] = str(error)
             errores_pipeline.append(mensaje_error)
 
-    _paso(23, total, 'Finalizando...')
+    avanzar('Finalizando...')
     if errores_pipeline:
         _registrar_errores_resumen(resumen, errores_pipeline)
     _resumen_final(inicio, resumen)

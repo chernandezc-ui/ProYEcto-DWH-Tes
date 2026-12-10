@@ -12,8 +12,9 @@ import pandas as pd
 from sqlalchemy.engine import Engine
 from sqlalchemy import text
 
+from config import reglas
 from utils.contexto_transaccional import ContextoTransaccionalETL
-from utils.fechas import obtener_id_tiempo
+from utils.fechas import obtener_id_tiempo, parsear_fecha
 from utils.texto import titulo
 from mdm.homologador import homologar_columna
 from silver.facts._base_processor import BaseFactProcessor
@@ -44,7 +45,9 @@ class ProcesadorCicloPoda(BaseFactProcessor):
         
         # Extraer fecha real de registro en la app para usarla como tiebreaker de duplicados
         fecha_reg_s = self._vectorized_get_raw_val(df, v_raw_df, 'Fecha_Registro_Raw')
-        df['Fecha_Registro_App'] = fecha_reg_s
+        # Se parsea a datetime: el MERGE compara contra dest.Fecha_Registro_App (DATETIME2)
+        # y un string crudo dependería de conversiones implícitas de SQL Server.
+        df['Fecha_Registro_App'] = fecha_reg_s.map(parsear_fecha)
         
         nulos_mask = df['Punto_Temp'].isna()
         if nulos_mask.any():
@@ -87,7 +90,7 @@ class ProcesadorCicloPoda(BaseFactProcessor):
                 '_id_modulo_catalogo': r['_id_modulo_catalogo'],
                 'ID_Tiempo':          int(r['ID_Tiempo']),
                 'ID_Variedad':        int(r['ID_Variedad']),
-                'Tipo_Evaluacion':    titulo(r.get('Tipo_Evaluacion_Raw')) or 'SIN_TIPO',
+                'Tipo_Evaluacion':    titulo(r.get('Tipo_Evaluacion_Raw')) or reglas.parametro('TIPO_EVALUACION_SIN_TIPO'),
                 'Punto':              int(r['Punto_Temp']),
                 'Tallos_Planta':      _a_decimal(r.get('TallosPlanta_Raw')),
                 'Longitud_Tallo':     _a_decimal(r.get('LongitudTallo_Raw')),
