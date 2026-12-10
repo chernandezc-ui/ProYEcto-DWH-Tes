@@ -295,3 +295,103 @@ async def test_simular_http_no_persiste_y_aplica_comparativo_anterior(
     assert cuerpo["df_semanal"][0]["pct_variacion"] == 100.0
     assert cuerpo["df_semanal"][0]["tendencia"] == "Alza"
     repositorio_http.guardar.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_precision_http_agrega_semanas_permite_viewer_y_valida_fecha(
+    api_proyecciones, monkeypatch,
+):
+    aplicacion, usuario = api_proyecciones
+    usuario.rol = "viewer"
+    df_raw = pd.DataFrame([
+        {
+            "id_tiempo_proy": 20260108, "fecha_semana": "2026-01-08",
+            "id_geografia": 101, "id_variedad": 5, "fundo": "ACP NORTE",
+            "modulo": 1, "turno": 2, "valvula": "01", "variedad": "Biloxi",
+            "condicion": "Suelo - Orgánico",
+            "kg_proyectados": 1000.0, "kg_pesimista": 950.0,
+            "kg_optimista": 1050.0, "kg_real": 900.0,
+            "fecha_cutoff": "2026-01-01", "version_modelo": "sixweek-manual-ui-v1",
+        },
+        {
+            "id_tiempo_proy": 20260108, "fecha_semana": "2026-01-08",
+            "id_geografia": 102, "id_variedad": 8, "fundo": "ACP NORTE",
+            "modulo": 1, "turno": 2, "valvula": "02", "variedad": "Sekoya",
+            "condicion": "Suelo - Orgánico",
+            "kg_proyectados": 500.0, "kg_pesimista": 450.0,
+            "kg_optimista": 550.0, "kg_real": 520.0,
+            "fecha_cutoff": "2026-01-01", "version_modelo": "sixweek-manual-ui-v1",
+        },
+    ])
+    extraer_prec = Mock(return_value=df_raw)
+    monkeypatch.setattr(servicio.repo, "extraer_precision_proyeccion", extraer_prec)
+
+    invalido = await _peticion(aplicacion, "GET", "/precision?id_tiempo=20260229")
+    _error_seguro(invalido, 422)
+    extraer_prec.assert_not_called()
+
+    ok = await _peticion(aplicacion, "GET", "/precision?id_tiempo=20260101&fundo=ACP%20NORTE")
+    assert ok.status_code == 200, ok.text
+    cuerpo = ok.json()
+    assert cuerpo["id_tiempo"] == 20260101
+    assert len(cuerpo["semanas"]) == 1
+    assert cuerpo["semanas"][0]["kg_proyectados"] == 1500.0
+    assert cuerpo["semanas"][0]["kg_real"] == 1420.0
+    assert len(cuerpo["unidades"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_incidencias_datos_detecta_faltantes_y_sanitiza_errores_guardado(
+    api_proyecciones, repositorio_http,
+):
+    aplicacion, usuario = api_proyecciones
+    servicio._ERRORES_EJECUCION.clear()
+
+    # Forzar un fallo de guardado con SQL privado y comprobar que /incidencias-datos no lo filtra
+    repositorio_http.guardar.side_effect = None
+    repositorio_http.guardar.return_value = {"insertados": 0, "saltados": 6, "errores": [SQL_PRIVADO]}
+    fallo = await _peticion(aplicacion, "POST", "/ejecutar", {"id_tiempo": 20260101})
+    _error_seguro(fallo, 503)
+
+    # Unidad sin censo y sin pesos de variedad
+    conteo = pd.DataFrame([{
+        "id_geografia": 303, "id_variedad": 9, "id_fundo": 1,
+        "fundo": "ACP", "modulo": 2, "turno": 1, "valvula": "07",
+        "variedad": "Ventura", "condicion": "Suelo - Conv", "certificacion": "Conv",
+        "puntos": 1, "id_estado": 9, "total_organos": 5,
+    }])
+    repositorio_http.extraer.return_value = (conteo, pd.DataFrame(), pd.DataFrame())
+
+    usuario.rol = "viewer"
+    inc = await _peticion(aplicacion, "GET", "/incidencias-datos?id_tiempo=20260101")
+    assert inc.status_code == 200, inc.text
+    cuerpo = inc.json()
+    assert cuerpo["unidades_totales"] == 1
+    assert cuerpo["unidades_cubiertas"] == 0
+    tipos = {u["tipo"] for u in cuerpo["unidades_sin_cobertura"]}
+    assert {"sin_censo", "sin_pesos"} <= tipos
+    assert len(cuerpo["errores_ejecucion"]) == 1
+    assert "SQL_SINTETICO_PRIVADO" not in inc.text
+
+
+def test_guardar_param_json_usa_esquema_real_y_respeta_limite_500(monkeypatch):
+    from dominio.proyecciones import MATRIZ_INPUTS_DEFAULT
+    import repositorios.repo_proyecciones as repo_real
+
+    captura = {}
+    monkeypatch.setattr(
+        repo_real,
+        "_ejecutar_comando",
+        lambda sql, params=None: captura.update({"sql": sql, "params": params}),
+    )
+
+    assert repo_real.guardar_param_json("PROY_SIXWEEK_MATRIZ_INPUTS", MATRIZ_INPUTS_DEFAULT, "desc") is True
+    assert "Modulo" not in captura["sql"]
+    assert "Tipo_Dato" not in captura["sql"]
+    assert "Modificado_Por" in captura["sql"]
+    assert len(captura["params"]["valor"]) <= 500
+
+    captura.clear()
+    gigante = {f"k{i}": "x" * 60 for i in range(12)}
+    assert repo_real.guardar_param_json("GIGANTE", gigante, "desc") is False
+    assert captura == {}

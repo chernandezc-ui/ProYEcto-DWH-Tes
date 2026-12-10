@@ -478,3 +478,182 @@ def calcular_proyeccion(
             "unidades_cubiertas": unidades_con_datos, "unidades_totales": len(unidades),
         },
     }
+
+
+def construir_precision_proyeccion(
+    df_raw: pd.DataFrame,
+    id_tiempo: int | None = None,
+) -> dict:
+    """Agrega serie semanal y detalle por unidad para Proyectado vs. Cosecha Real."""
+    if df_raw.empty:
+        return {
+            "id_tiempo": id_tiempo,
+            "fecha_cutoff": None,
+            "version_modelo": None,
+            "semanas": [],
+            "unidades": [],
+        }
+
+    fechas_ordenadas = sorted(df_raw["fecha_semana"].dropna().unique())
+    indice_semana = {f: idx + 1 for idx, f in enumerate(fechas_ordenadas)}
+
+    def _fmt_fecha(val: object) -> str:
+        if hasattr(val, "strftime"):
+            return val.strftime("%Y-%m-%d")
+        return str(val or "")[:10]
+
+    def _fmt_ddmm(val: object) -> str:
+        if hasattr(val, "strftime"):
+            return val.strftime("%d/%m")
+        texto = _fmt_fecha(val)
+        return f"{texto[8:10]}/{texto[5:7]}" if len(texto) == 10 else texto
+
+    unidades = []
+    por_semana: dict[int, dict] = {}
+    cutoff_global: str | None = None
+    version_global: str | None = None
+
+    for _, row in df_raw.iterrows():
+        sem = indice_semana.get(row["fecha_semana"], 1)
+        f_iso = _fmt_fecha(row["fecha_semana"])
+        sem_label = f"W{sem} ({_fmt_ddmm(row['fecha_semana'])})"
+        kg_proy = round(float(row["kg_proyectados"]), 2)
+        kg_pes = round(float(row["kg_pesimista"]), 2)
+        kg_opt = round(float(row["kg_optimista"]), 2)
+        kg_real = round(float(row["kg_real"]), 2)
+        cutoff = _fmt_fecha(row.get("fecha_cutoff")) or None
+        version = str(row.get("version_modelo") or "") or None
+        cutoff_global = cutoff_global or cutoff
+        version_global = version_global or version
+
+        unidades.append({
+            "id_geografia": int(row["id_geografia"]),
+            "id_variedad": int(row["id_variedad"]),
+            "fundo": str(row["fundo"]),
+            "modulo": str(row["modulo"]),
+            "turno": str(row["turno"]),
+            "valvula": str(row["valvula"]),
+            "variedad": str(row["variedad"]),
+            "condicion": str(row["condicion"]),
+            "semana": sem,
+            "semana_label": sem_label,
+            "kg_proyectados": kg_proy,
+            "kg_pesimista": kg_pes,
+            "kg_optimista": kg_opt,
+            "kg_real": kg_real,
+            "fecha_cutoff": cutoff,
+            "version_modelo": version,
+        })
+
+        acum = por_semana.setdefault(sem, {
+            "semana": sem,
+            "semana_label": sem_label,
+            "fecha_semana": f_iso,
+            "id_tiempo_proy": int(row["id_tiempo_proy"]),
+            "kg_proyectados": 0.0,
+            "kg_pesimista": 0.0,
+            "kg_optimista": 0.0,
+            "kg_real": 0.0,
+        })
+        acum["kg_proyectados"] = round(acum["kg_proyectados"] + kg_proy, 2)
+        acum["kg_pesimista"] = round(acum["kg_pesimista"] + kg_pes, 2)
+        acum["kg_optimista"] = round(acum["kg_optimista"] + kg_opt, 2)
+        acum["kg_real"] = round(acum["kg_real"] + kg_real, 2)
+
+    semanas = [por_semana[k] for k in sorted(por_semana)]
+    return {
+        "id_tiempo": id_tiempo,
+        "fecha_cutoff": cutoff_global,
+        "version_modelo": version_global,
+        "semanas": semanas,
+        "unidades": unidades,
+    }
+
+
+def diagnosticar_cobertura_datos(
+    df_conteo: pd.DataFrame,
+    df_plantas: pd.DataFrame,
+    df_pesos: pd.DataFrame,
+) -> dict:
+    """Detecta unidades del corte sin censo de plantas, sin pesos o con fallback."""
+    if df_conteo.empty:
+        return {
+            "unidades_totales": 0,
+            "unidades_cubiertas": 0,
+            "unidades_sin_cobertura": [],
+        }
+
+    geos_con_censo: set[int] = set()
+    if not df_plantas.empty and "id_geografia" in df_plantas.columns:
+        validas = df_plantas[df_plantas["plantas_sampleadas"].fillna(0) > 0]
+        geos_con_censo = {int(g) for g in validas["id_geografia"].tolist()}
+
+    pesos_mod: set[tuple[int, str, str]] = set()
+    pesos_var: set[str] = set()
+    if not df_pesos.empty:
+        for _, prow in df_pesos.iterrows():
+            var_p = str(prow["variedad"])
+            pesos_var.add(var_p)
+            pesos_mod.add((int(prow["id_fundo"]), str(prow["modulo"]), var_p))
+
+    unidades = df_conteo.drop_duplicates(subset=["id_geografia", "id_variedad"])
+    incidencias = []
+    cubiertas = 0
+
+    for _, u in unidades.iterrows():
+        id_geo = int(u["id_geografia"])
+        id_fundo = int(u["id_fundo"])
+        mod = str(u["modulo"])
+        tur = str(u["turno"])
+        valv = str(u["valvula"])
+        var = str(u["variedad"])
+        fundo = str(u["fundo"])
+        cond = str(u.get("condicion") or "Sin condición")
+
+        base = {
+            "id_geografia": id_geo,
+            "fundo": fundo,
+            "modulo": mod,
+            "turno": tur,
+            "valvula": valv,
+            "variedad": var,
+        }
+
+        if id_geo in geos_con_censo:
+            cubiertas += 1
+        else:
+            incidencias.append({
+                **base,
+                "tipo": "sin_censo",
+                "detalle": "Sin plantas en Fact_Censo_Plantas; usa estimación por puntos",
+                "impacto": "alto",
+            })
+
+        if var not in pesos_var:
+            incidencias.append({
+                **base,
+                "tipo": "sin_pesos",
+                "detalle": "Sin evaluación de pesos para la variedad; usa peso constante",
+                "impacto": "alto",
+            })
+        elif (id_fundo, mod, var) not in pesos_mod:
+            incidencias.append({
+                **base,
+                "tipo": "fallback_historico",
+                "detalle": "Sin peso medido en el módulo; usa promedio de respaldo",
+                "impacto": "medio",
+            })
+
+        if cond == "Sin condición":
+            incidencias.append({
+                **base,
+                "tipo": "sin_condicion",
+                "detalle": "Sin condición de cultivo asociada en cosecha SAP",
+                "impacto": "bajo",
+            })
+
+    return {
+        "unidades_totales": len(unidades),
+        "unidades_cubiertas": cubiertas,
+        "unidades_sin_cobertura": incidencias,
+    }

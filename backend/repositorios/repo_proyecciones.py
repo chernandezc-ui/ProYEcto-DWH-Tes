@@ -449,7 +449,22 @@ def guardar_proyeccion(
             "errores": [f"Transacción revertida: {exc}"],
         }
 
+def _compactar_numeros_json(obj: Any) -> Any:
+    if isinstance(obj, dict):
+        return {str(k): _compactar_numeros_json(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_compactar_numeros_json(v) for v in obj]
+    if isinstance(obj, float) and not isinstance(obj, bool) and obj.is_integer():
+        return int(obj)
+    return obj
+
+
 def guardar_param_json(clave: str, payload_dict: dict, descripcion: str, modulo: str = "sixweek") -> bool:
+    # shortcut: Config.Parametros_Pipeline.Valor es NVARCHAR(500); ampliar a NVARCHAR(MAX) si un payload supera 500 chars
+    valor = json.dumps(_compactar_numeros_json(payload_dict), ensure_ascii=False, separators=(",", ":"))
+    if len(valor) > 500:
+        log.warning("Parametro JSON supera NVARCHAR(500)", extra={"clave": clave, "longitud": len(valor)})
+        return False
     try:
         _ejecutar_comando(
             """
@@ -457,22 +472,113 @@ def guardar_param_json(clave: str, payload_dict: dict, descripcion: str, modulo:
             USING (SELECT :clave AS Nombre_Parametro) AS src
               ON dest.Nombre_Parametro = src.Nombre_Parametro
             WHEN MATCHED THEN UPDATE
-                SET Valor = :valor, Descripcion = :desc, Modulo = :mod, Tipo_Dato = :tipo
+                SET Valor = :valor,
+                    Descripcion = :desc,
+                    Fecha_Modificacion = SYSDATETIME(),
+                    Modificado_Por = :autor
             WHEN NOT MATCHED THEN
-                INSERT (Nombre_Parametro, Valor, Descripcion, Modulo, Tipo_Dato)
-                VALUES (:clave, :valor, :desc, :mod, :tipo);
+                INSERT (Nombre_Parametro, Valor, Descripcion, Fecha_Modificacion, Modificado_Por)
+                VALUES (:clave, :valor, :desc, SYSDATETIME(), :autor);
             """,
             {
                 "clave": clave,
-                "valor": json.dumps(payload_dict, ensure_ascii=False),
+                "valor": valor,
                 "desc": descripcion,
-                "mod": modulo,
-                "tipo": "JSON",
+                "autor": modulo.upper()[:50],
             },
         )
         return True
     except Exception:
         return False
+
+
+def extraer_precision_proyeccion(
+    id_tiempo: Optional[int] = None,
+    modulo: Optional[int] = None,
+    variedad: Optional[str] = None,
+    condicion: Optional[str] = None,
+    fundo: Optional[str] = None,
+) -> pd.DataFrame:
+    filtros = ""
+    params: Dict[str, Any] = {}
+    if id_tiempo is not None:
+        fecha_base = dt.datetime.strptime(str(id_tiempo), "%Y%m%d").date()
+        filtros += " AND dt_p.Fecha > :fc AND dt_p.Fecha <= DATEADD(WEEK, 6, :fc)"
+        params["fc"] = fecha_base
+    if modulo is not None:
+        filtros += " AND m.Modulo = :mod"
+        params["mod"] = modulo
+    if variedad:
+        filtros += " AND v.Nombre_Variedad = :var"
+        params["var"] = variedad
+    if fundo:
+        filtros += " AND f_cat.Fundo = :fnd"
+        params["fnd"] = fundo
+    if condicion:
+        partes = condicion.split(" - ")
+        if len(partes) == 2:
+            filtros += (
+                " AND g.ID_Geografia IN ("
+                "SELECT cs2.ID_Geografia FROM Silver.Fact_Cosecha_SAP cs2 "
+                "JOIN Silver.Dim_Condicion_Cultivo c2 ON cs2.ID_Condicion_Cultivo = c2.ID_Condicion "
+                "WHERE c2.Sustrato = :sus AND c2.Certificacion = :cert)"
+            )
+            params["sus"], params["cert"] = partes[0], partes[1]
+
+    sql = f"""
+        WITH RealSemanal AS (
+            SELECT
+                dt_c.Anio,
+                dt_c.Semana_ISO,
+                cs.ID_Geografia,
+                cs.ID_Variedad,
+                SUM(cs.Kg_Neto_MP) AS kg_real
+            FROM Silver.Fact_Cosecha_SAP cs WITH (NOLOCK)
+            JOIN Silver.Dim_Tiempo dt_c WITH (NOLOCK) ON cs.ID_Tiempo = dt_c.ID_Tiempo
+            GROUP BY dt_c.Anio, dt_c.Semana_ISO, cs.ID_Geografia, cs.ID_Variedad
+        )
+        SELECT
+            p.ID_Tiempo AS id_tiempo_proy,
+            dt_p.Fecha AS fecha_semana,
+            p.ID_Geografia AS id_geografia,
+            p.ID_Variedad AS id_variedad,
+            f_cat.Fundo AS fundo,
+            m.Modulo AS modulo,
+            t.Turno AS turno,
+            v_val.Valvula AS valvula,
+            v.Nombre_Variedad AS variedad,
+            ISNULL(cond_oa.Condicion, 'Sin condición') AS condicion,
+            CAST(p.Kg_Proyectados AS FLOAT) AS kg_proyectados,
+            CAST(ISNULL(p.Kg_Pesimista, p.Kg_Proyectados) AS FLOAT) AS kg_pesimista,
+            CAST(ISNULL(p.Kg_Optimista, p.Kg_Proyectados) AS FLOAT) AS kg_optimista,
+            CAST(ISNULL(r.kg_real, 0.0) AS FLOAT) AS kg_real,
+            p.Fecha_Cutoff AS fecha_cutoff,
+            p.Version_Modelo AS version_modelo
+        FROM Silver.Fact_Proyecciones p WITH (NOLOCK)
+        JOIN Silver.Dim_Tiempo dt_p WITH (NOLOCK) ON p.ID_Tiempo = dt_p.ID_Tiempo
+        JOIN Silver.Dim_Geografia g WITH (NOLOCK) ON p.ID_Geografia = g.ID_Geografia
+        JOIN Silver.Dim_Fundo_Catalogo f_cat WITH (NOLOCK) ON g.ID_Fundo_Catalogo = f_cat.ID_Fundo_Catalogo
+        JOIN Silver.Dim_Modulo_Catalogo m WITH (NOLOCK) ON g.ID_Modulo_Catalogo = m.ID_Modulo_Catalogo
+        JOIN Silver.Dim_Turno_Catalogo t WITH (NOLOCK) ON g.ID_Turno_Catalogo = t.ID_Turno_Catalogo
+        JOIN Silver.Dim_Valvula_Catalogo v_val WITH (NOLOCK) ON g.ID_Valvula_Catalogo = v_val.ID_Valvula_Catalogo
+        JOIN Silver.Dim_Variedad v WITH (NOLOCK) ON p.ID_Variedad = v.ID_Variedad
+        LEFT JOIN RealSemanal r
+            ON r.Anio = dt_p.Anio
+           AND r.Semana_ISO = dt_p.Semana_ISO
+           AND r.ID_Geografia = p.ID_Geografia
+           AND r.ID_Variedad = p.ID_Variedad
+        OUTER APPLY (
+            SELECT TOP 1 cc.Sustrato + ' - ' + cc.Certificacion AS Condicion
+            FROM Silver.Fact_Cosecha_SAP cs3 WITH (NOLOCK)
+            JOIN Silver.Dim_Condicion_Cultivo cc WITH (NOLOCK) ON cs3.ID_Condicion_Cultivo = cc.ID_Condicion
+            WHERE cs3.ID_Geografia = g.ID_Geografia AND cs3.ID_Variedad = v.ID_Variedad
+            ORDER BY cs3.ID_Tiempo DESC
+        ) cond_oa
+        WHERE p.ID_Escenario = 4
+          {filtros}
+        ORDER BY dt_p.Fecha ASC, f_cat.Fundo ASC, m.Modulo ASC, v_val.Valvula ASC
+    """
+    return _ejecutar_query_df(sql, params)
 
 def leer_param_json(clave: str) -> Optional[dict]:
     df = _ejecutar_query_df("SELECT Valor FROM Config.Parametros_Pipeline WHERE Nombre_Parametro = :c", {"c": clave})

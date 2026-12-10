@@ -31,6 +31,7 @@ async def fechas_disponibles():
     fechas = await servicio.obtener_fechas_disponibles()
     return {"fechas": fechas}
 
+
 @enrutador_proyecciones.get("/combinaciones/{id_tiempo}", dependencies=[Depends(require_rol("viewer"))])
 async def combinaciones_disponibles(id_tiempo: int):
     import asyncio
@@ -38,16 +39,24 @@ async def combinaciones_disponibles(id_tiempo: int):
     df = await asyncio.to_thread(repo.obtener_combinaciones_disponibles, id_tiempo)
     return df.to_dict(orient="records") if not df.empty else []
 
+
 @enrutador_proyecciones.get("/integridad/{id_tiempo}", dependencies=[Depends(require_rol("viewer"))])
-async def integridad_datos(id_tiempo: int, modulo: Optional[int] = None, variedad: Optional[str] = None, condicion: Optional[str] = None):
+async def integridad_datos(
+    id_tiempo: int,
+    modulo: Optional[int] = None,
+    variedad: Optional[str] = None,
+    condicion: Optional[str] = None,
+):
     import asyncio
     import repositorios.repo_proyecciones as repo
     res = await asyncio.to_thread(repo.verificar_integridad_datos, id_tiempo, modulo, variedad, condicion)
     return res
 
+
 @enrutador_proyecciones.get("/matriz", dependencies=[Depends(require_rol("viewer"))])
 async def cargar_matriz():
     return await servicio.obtener_matriz_proyeccion()
+
 
 @enrutador_proyecciones.post("/matriz", dependencies=[Depends(require_rol("analista_mdm"))])
 async def guardar_matriz(matriz: Dict[str, Dict[str, Any]]):
@@ -56,9 +65,11 @@ async def guardar_matriz(matriz: Dict[str, Dict[str, Any]]):
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+
 @enrutador_proyecciones.get("/constantes", dependencies=[Depends(require_rol("viewer"))])
 async def cargar_constantes():
     return await servicio.obtener_constantes_biologicas()
+
 
 @enrutador_proyecciones.put("/constantes", dependencies=[Depends(require_rol("analista_mdm"))])
 async def guardar_constantes(constantes: Dict[str, Any]):
@@ -66,6 +77,7 @@ async def guardar_constantes(constantes: Dict[str, Any]):
         return await servicio.guardar_constantes_biologicas(constantes)
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
 
 @enrutador_proyecciones.post("/simular", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
 async def simular(peticion: PeticionEjecutarProyeccion):
@@ -85,6 +97,7 @@ async def simular(peticion: PeticionEjecutarProyeccion):
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+
 @enrutador_proyecciones.post("/ejecutar", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
 async def ejecutar(peticion: PeticionEjecutarProyeccion):
     try:
@@ -102,5 +115,45 @@ async def ejecutar(peticion: PeticionEjecutarProyeccion):
             kwargs["constantes"] = peticion.constantes
         resultado = await servicio.ejecutar_proyeccion(**kwargs)
         return _construir_respuesta_proyeccion(resultado)
+    except ErrorValidacionProyeccion as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@enrutador_proyecciones.get("/precision", dependencies=[Depends(require_rol("viewer"))])
+async def precision_proyeccion(
+    id_tiempo: Optional[int] = None,
+    modulo: Optional[int] = None,
+    variedad: Optional[str] = None,
+    condicion: Optional[str] = None,
+    fundo: Optional[str] = None,
+):
+    try:
+        return await servicio.obtener_precision_proyeccion(
+            id_tiempo=id_tiempo,
+            modulo=modulo,
+            variedad=variedad,
+            condicion=condicion,
+            fundo=fundo,
+        )
+    except ErrorValidacionProyeccion as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@enrutador_proyecciones.get("/incidencias-datos", dependencies=[Depends(require_rol("viewer"))])
+async def incidencias_datos_proyeccion(
+    id_tiempo: Optional[int] = None,
+    modulo: Optional[int] = None,
+    variedad: Optional[str] = None,
+    condicion: Optional[str] = None,
+    fundo: Optional[str] = None,
+):
+    try:
+        return await servicio.obtener_incidencias_datos(
+            id_tiempo=id_tiempo,
+            modulo=modulo,
+            variedad=variedad,
+            condicion=condicion,
+            fundo=fundo,
+        )
     except ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
