@@ -15,6 +15,7 @@ Seguridad: viewer+ en todos los endpoints.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from typing import Annotated
 
@@ -22,6 +23,7 @@ from fastapi import APIRouter, Depends, Query
 
 from nucleo.auth import require_rol
 from nucleo.excepciones import ErrorRecursoNoEncontrado
+import repositorios.repo_log_acceso as repo_log_acceso
 from schemas.auditoria.respuesta import (
     RespuestaBitacoraPagina,
     RespuestaLogCarga,
@@ -138,3 +140,39 @@ async def detalle_log(id_log: int) -> RespuestaLogCarga:
     if datos is None:
         raise ErrorRecursoNoEncontrado(f"Log_Carga ID={id_log}")
     return RespuestaLogCarga(**datos)
+
+
+@enrutador_auditoria.get(
+    "/accesos",
+    summary="Bitácora paginada de accesos y acciones de seguridad",
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def listar_accesos_auditoria(
+    pagina:  Annotated[int, Query(ge=1)] = 1,
+    tamano:  Annotated[int, Query(ge=1, le=200)] = 50,
+    usuario: Annotated[str | None, Query(max_length=100)] = None,
+    accion:  Annotated[str | None, Query(max_length=80)] = None,
+    desde:   Annotated[datetime | None, Query()] = None,
+    hasta:   Annotated[datetime | None, Query()] = None,
+) -> dict:
+    return await asyncio.to_thread(
+        repo_log_acceso.listar_accesos,
+        pagina=pagina,
+        tamano=tamano,
+        usuario=usuario,
+        accion=accion,
+        desde=desde,
+        hasta=hasta,
+    )
+
+
+@enrutador_auditoria.get(
+    "/frescura",
+    summary="Frescura de carga por tabla destino",
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def frescura_tablas(
+    ventana_horas: Annotated[int, Query(ge=1, le=720)] = 24,
+) -> dict:
+    tablas = await asyncio.to_thread(repo_log_acceso.obtener_frescura_tablas, ventana_horas)
+    return {"ventana_horas": ventana_horas, "tablas": tablas}

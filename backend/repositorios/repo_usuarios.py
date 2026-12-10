@@ -168,3 +168,65 @@ def cambiar_hash_clave(nombre_usuario: str, nuevo_hash: str) -> None:
     except SQLAlchemyError:
         log.exception("Error al cambiar contraseña")
         raise ErrorBaseDatos()
+
+
+def actualizar_usuario(
+    nombre_usuario: str,
+    nombre_display: str,
+    rol: str,
+    email: str | None = None,
+) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            fila = con.execute(
+                text("""
+                    UPDATE Seguridad.Usuarios
+                    SET Nombre_Display = :display,
+                        Email = :email,
+                        Rol = :rol
+                    OUTPUT
+                        INSERTED.ID_Usuario      AS id_usuario,
+                        INSERTED.Nombre_Usuario  AS nombre_usuario,
+                        INSERTED.Nombre_Display  AS nombre_display,
+                        INSERTED.Email           AS email,
+                        INSERTED.Rol             AS rol,
+                        INSERTED.Es_Activo       AS es_activo,
+                        INSERTED.Fecha_Creacion  AS fecha_creacion,
+                        INSERTED.Ultimo_Acceso   AS ultimo_acceso
+                    WHERE Nombre_Usuario = :nombre
+                """),
+                {
+                    "nombre": nombre_usuario,
+                    "display": nombre_display,
+                    "email": email,
+                    "rol": rol,
+                },
+            ).fetchone()
+        if fila is None:
+            raise ErrorRecursoNoEncontrado(f"Usuario '{nombre_usuario}'")
+        return dict(fila._mapping)
+    except ErrorRecursoNoEncontrado:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al actualizar usuario", extra={"usuario": nombre_usuario})
+        raise ErrorBaseDatos()
+
+
+def resetear_hash_clave(nombre_usuario: str, nuevo_hash: str) -> None:
+    try:
+        with obtener_engine().begin() as con:
+            rows = con.execute(
+                text("""
+                    UPDATE Seguridad.Usuarios
+                    SET Hash_Clave = :hash
+                    WHERE Nombre_Usuario = :nombre
+                """),
+                {"hash": nuevo_hash, "nombre": nombre_usuario},
+            ).rowcount
+        if rows == 0:
+            raise ErrorRecursoNoEncontrado(f"Usuario '{nombre_usuario}'")
+    except ErrorRecursoNoEncontrado:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al resetear contraseña", extra={"usuario": nombre_usuario})
+        raise ErrorBaseDatos()

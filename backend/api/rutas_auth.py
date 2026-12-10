@@ -22,6 +22,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
+from pydantic import BaseModel, Field
 
 from nucleo.rate_limit import verificar_rate_limit
 from nucleo.auth import (
@@ -192,3 +193,49 @@ async def desactivar_usuario(nombre_usuario: str) -> RespuestaMensaje:
 async def activar_usuario(nombre_usuario: str) -> RespuestaMensaje:
     repo_usuarios.cambiar_estado(nombre_usuario, activo=True)
     return RespuestaMensaje(mensaje=f"Usuario '{nombre_usuario}' activado.")
+
+
+class PeticionActualizarUsuario(BaseModel):
+    nombre_display: str = Field(min_length=1, max_length=150)
+    email: str | None = Field(default=None, max_length=200)
+    rol: str = Field(min_length=1, max_length=30)
+
+
+class PeticionResetClave(BaseModel):
+    nueva_clave: str = Field(min_length=8, max_length=128)
+
+
+@enrutador_auth.patch(
+    "/usuarios/{nombre_usuario}",
+    response_model=RespuestaUsuarioAdmin,
+    summary="Actualiza rol, nombre o email de un usuario (solo admin)",
+    dependencies=[Depends(require_rol("admin"))],
+)
+async def actualizar_usuario(
+    nombre_usuario: str,
+    cuerpo: PeticionActualizarUsuario,
+) -> RespuestaUsuarioAdmin:
+    roles_validos = {"admin", "operador_etl", "analista_mdm", "viewer"}
+    if cuerpo.rol not in roles_validos:
+        raise ErrorValidacion(f"Rol inválido. Opciones: {', '.join(sorted(roles_validos))}")
+    dato = repo_usuarios.actualizar_usuario(
+        nombre_usuario=nombre_usuario,
+        nombre_display=cuerpo.nombre_display.strip(),
+        rol=cuerpo.rol,
+        email=cuerpo.email,
+    )
+    return RespuestaUsuarioAdmin(**dato)
+
+
+@enrutador_auth.post(
+    "/usuarios/{nombre_usuario}/reset-clave",
+    summary="Restablece la contraseña de un usuario (solo admin)",
+    dependencies=[Depends(require_rol("admin"))],
+)
+async def resetear_clave_usuario(
+    nombre_usuario: str,
+    cuerpo: PeticionResetClave,
+) -> dict:
+    nuevo_hash = hash_clave(cuerpo.nueva_clave)
+    repo_usuarios.resetear_hash_clave(nombre_usuario, nuevo_hash)
+    return {"ok": True, "mensaje": f"Contraseña restablecida para '{nombre_usuario}'."}

@@ -4,7 +4,9 @@ api/rutas_ingesta.py
 Router /api/v1/ingesta — Carga y Validación de CSV con Polars
 """
 
-from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
+from datetime import datetime, timezone
+from pathlib import Path
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Query
 from fastapi.responses import StreamingResponse
 import io
 import re
@@ -15,6 +17,48 @@ from nucleo.etl_catalogo import es_tabla_consultable
 from servicios.servicio_ingesta import validar_csv_polars
 
 enrutador_ingesta = APIRouter(prefix="/v1/ingesta", tags=["Ingesta"])
+
+_ETL_DATA_DIR = Path(__file__).resolve().parents[2] / "ETL" / "data"
+_MAX_EXCEL_BYTES = 50 * 1024 * 1024
+_CARPETAS_EXCEL: tuple[str, ...] = (
+    "conteo_fruta", "peladas", "ciclos_fenologicos", "evaluacion_pesos",
+    "induccion_floral", "floracion", "evaluacion_vegetativa", "tasa_crecimiento_brotes",
+    "evaluacion_calidad_poda", "fisiologia", "calibres", "tareos", "fiscalizacion",
+    "seguimiento_errores", "pintado_flores", "reporte_cosecha", "cierre_mapas_cosecha",
+    "reporte_clima", "data_sap", "proyeccion_pesos", "telemetria_clima",
+    "base_plantas_area", "censo_plantas",
+)
+_CARPETAS_EXCEL_SET = frozenset(_CARPETAS_EXCEL)
+_ESTADOS_EXCEL = frozenset({"entrada", "procesados", "rechazados"})
+
+
+def _validar_nombre_excel(nombre: str) -> str:
+    limpio = Path(nombre or "").name.strip()
+    lower = limpio.lower()
+    if not limpio or limpio != (nombre or "").strip() or "/" in nombre or "\\" in nombre:
+        raise HTTPException(status_code=400, detail="Nombre de archivo inválido.")
+    if limpio.startswith("~$") or not lower.endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Solo se permiten archivos Excel .xlsx válidos.")
+    base = lower[:-5]
+    if base.endswith((".exe", ".bat", ".cmd")):
+        raise HTTPException(status_code=400, detail="Nombre de archivo no permitido por seguridad.")
+    return limpio
+
+
+def _inferir_carpeta_excel(nombre: str, carpeta_destino: str | None) -> str:
+    if carpeta_destino and carpeta_destino.strip() and carpeta_destino.strip().upper() != "AUTO":
+        c = carpeta_destino.strip()
+        if c not in _CARPETAS_EXCEL_SET:
+            raise HTTPException(status_code=400, detail=f"Carpeta destino no permitida: '{c}'.")
+        return c
+    stem = re.sub(r"[^a-z0-9]+", "_", Path(nombre).stem.lower())
+    for c in _CARPETAS_EXCEL:
+        if c in stem:
+            return c
+    raise HTTPException(
+        status_code=400,
+        detail="No se pudo inferir la carpeta destino por el nombre del archivo; selecciona una carpeta explícita.",
+    )
 
 @enrutador_ingesta.post(
     "/validar",
@@ -80,3 +124,93 @@ async def descargar_tabla(
         import logging
         logging.getLogger("ACP_Backend").error(f"Error al exportar tabla {tabla}: {e}")
         raise HTTPException(status_code=500, detail="Error al exportar la tabla.")
+
+
+@enrutador_ingesta.get(
+    "/excel/archivos",
+    summary="Lista archivos Excel en ETL/data/{entrada|procesados|rechazados}",
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def listar_archivos_excel(
+    estado: str = Query(default="entrada"),
+) -> dict:
+    est = estado.strip().lower()
+    if est not in _ESTADOS_EXCEL:
+        raise HTTPException(status_code=400, detail="Estado inválido. Usa entrada, procesados o rechazados.")
+    raiz = _ETL_DATA_DIR / est
+    archivos = []
+    if raiz.exists():
+        for carpeta in _CARPETAS_EXCEL:
+            sub = raiz / carpeta
+            if not sub.is_dir():
+                continue
+            for item in sorted(sub.iterdir(), key=lambda p: p.name.lower()):
+                if not item.is_file() or not item.name.lower().endswith(".xlsx") or item.name.startswith("~$"):
+                    continue
+                st = item.stat()
+                archivos.append({
+                    "carpeta": carpeta,
+                    "nombre": item.name,
+                    "tamano_bytes": st.st_size,
+                    "fecha_modificacion": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
+                    "estado": est,
+                    "tiene_marca_procesado": (sub / f"{item.name}.done").exists(),
+                })
+    return {"carpetas": list(_CARPETAS_EXCEL), "archivos": archivos}
+
+
+@enrutador_ingesta.post(
+    "/excel/subir",
+    summary="Sube un libro Excel .xlsx hacia ETL/data/entrada/{carpeta}",
+    dependencies=[Depends(require_rol("analista_mdm"))],
+)
+async def subir_archivo_excel(
+    archivo: UploadFile = File(...),
+    carpeta_destino: str | None = Form(default=None),
+    sobreescribir: bool = Form(default=False),
+) -> dict:
+    nombre = _validar_nombre_excel(archivo.filename or "")
+    carpeta = _inferir_carpeta_excel(nombre, carpeta_destino)
+    contenido = await archivo.read(_MAX_EXCEL_BYTES + 1)
+    if not contenido:
+        raise HTTPException(status_code=400, detail="El archivo Excel está vacío.")
+    if len(contenido) > _MAX_EXCEL_BYTES:
+        raise HTTPException(status_code=413, detail="El archivo excede el límite máximo de 50 MB.")
+
+    destino_dir = (_ETL_DATA_DIR / "entrada" / carpeta).resolve()
+    destino_dir.mkdir(parents=True, exist_ok=True)
+    destino = (destino_dir / nombre).resolve()
+    if not destino.is_relative_to(destino_dir):
+        raise HTTPException(status_code=400, detail="Ruta de destino inválida.")
+    if destino.exists() and not sobreescribir:
+        raise HTTPException(status_code=409, detail=f"Ya existe '{nombre}' en '{carpeta}'. Marca sobreescribir para reemplazarlo.")
+
+    destino.write_bytes(contenido)
+    return {
+        "ok": True,
+        "carpeta": carpeta,
+        "nombre": nombre,
+        "tamano_bytes": len(contenido),
+        "mensaje": f"Archivo '{nombre}' cargado en entrada/{carpeta}.",
+    }
+
+
+@enrutador_ingesta.delete(
+    "/excel/archivos",
+    summary="Elimina un archivo Excel de ETL/data/entrada/{carpeta}",
+    dependencies=[Depends(require_rol("analista_mdm"))],
+)
+async def eliminar_archivo_excel(
+    carpeta: str = Query(...),
+    nombre: str = Query(...),
+) -> dict:
+    c = carpeta.strip()
+    if c not in _CARPETAS_EXCEL_SET:
+        raise HTTPException(status_code=400, detail="Carpeta no permitida.")
+    limpio = _validar_nombre_excel(nombre)
+    destino_dir = (_ETL_DATA_DIR / "entrada" / c).resolve()
+    destino = (destino_dir / limpio).resolve()
+    if not destino.is_relative_to(destino_dir) or not destino.is_file():
+        raise HTTPException(status_code=404, detail=f"No existe '{limpio}' en entrada/{c}.")
+    destino.unlink()
+    return {"ok": True, "mensaje": f"Archivo '{limpio}' eliminado de entrada/{c}."}

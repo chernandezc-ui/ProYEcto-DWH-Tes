@@ -20,6 +20,7 @@ class RespuestaCuarentena(BaseModel):
     motivo:         str | None
     valor_corregido:str | None = None
     id_registro_origen: int | None = None
+    contexto:       dict | None = None
 
     model_config = {"from_attributes": True}
 
@@ -42,3 +43,9 @@ class RespuestaResumenCuarentena(BaseModel):
     pendientes:  int
     resueltos:   int
     descartados: int
+
+
+class RespuestaLoteCuarentena(BaseModel):
+    procesados: int
+    omitidos:   int
+    mensaje:    str

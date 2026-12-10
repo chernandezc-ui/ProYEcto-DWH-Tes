@@ -20,10 +20,16 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from nucleo.auth import UsuarioActual, obtener_usuario_actual, require_rol
 from nucleo.http_utils import obtener_ip_cliente, obtener_request_id
-from schemas.cuarentena.peticion import PeticionRechazarCuarentena, PeticionResolverCuarentena
+from schemas.cuarentena.peticion import (
+    PeticionRechazarCuarentena,
+    PeticionRechazarLote,
+    PeticionResolverCuarentena,
+    PeticionResolverLote,
+)
 from schemas.cuarentena.respuesta import (
     RespuestaAccionCuarentena,
     RespuestaCuarentena,
+    RespuestaLoteCuarentena,
     RespuestaPaginada,
     RespuestaResumenCuarentena,
 )
@@ -31,7 +37,9 @@ from servicios.servicio_auth import registrar_accion
 from servicios.servicio_cuarentena import (
     listar_cuarentena,
     obtener_resumen_cuarentena,
+    rechazar_lote,
     rechazar_registro,
+    resolver_lote,
     resolver_registro,
 )
 
@@ -68,20 +76,88 @@ async def resumen() -> RespuestaResumenCuarentena:
     dependencies=[Depends(require_rol("viewer"))],
 )
 async def listar(
-    pagina:       int = Query(default=1,  ge=1,        description="Número de página."),
-    tamano:       int = Query(default=20, ge=1, le=10000, description="Registros por página."),
-    tabla_filtro: str | None = Query(default=None,      description="Filtrar por tabla Bronce."),
-    estado_filtro: str | None = Query(default="PENDIENTE", description="Filtro de estado, ej. PENDIENTE, RESUELTO, o vacío para todos."),
+    pagina:           int = Query(default=1,  ge=1,        description="Número de página."),
+    tamano:           int = Query(default=20, ge=1, le=10000, description="Registros por página."),
+    tabla_filtro:     str | None = Query(default=None,      description="Filtrar por tabla Bronce."),
+    estado_filtro:    str | None = Query(default="PENDIENTE", description="Filtro de estado, ej. PENDIENTE, RESUELTO, o vacío para todos."),
+    id_registro:      str | None = Query(default=None,      description="ID exacto de MDM.Cuarentena."),
+    q:                str | None = Query(default=None, max_length=120, description="Búsqueda de texto libre."),
+    columna:          str | None = Query(default=None, max_length=100, description="Filtro exacto por columna origen."),
+    incluir_contexto: bool = Query(default=False,           description="Adjunta fila real de Bronce."),
 ) -> RespuestaPaginada:
     # Si manda "all" o vacío, buscamos todos
     estado_f = None if not estado_filtro or estado_filtro.lower() == "all" else estado_filtro.upper()
-    resultado = await listar_cuarentena(pagina=pagina, tamano=tamano, tabla_filtro=tabla_filtro, estado_filtro=estado_f)
+    resultado = await listar_cuarentena(
+        pagina=pagina,
+        tamano=tamano,
+        tabla_filtro=tabla_filtro,
+        estado_filtro=estado_f,
+        id_registro=id_registro,
+        q=q,
+        columna=columna,
+        incluir_contexto=incluir_contexto,
+    )
     return RespuestaPaginada(
         total=resultado["total"],
         pagina=resultado["pagina"],
         tamano=resultado["tamano"],
         datos=[RespuestaCuarentena(**r) for r in resultado["datos"]],
     )
+
+
+@enrutador_cuarentena.post(
+    "/resolver-lote",
+    response_model=RespuestaLoteCuarentena,
+    summary="Resuelve múltiples registros de cuarentena en lote",
+    dependencies=[Depends(require_rol("analista_mdm"))],
+)
+async def resolver_en_lote(
+    cuerpo: PeticionResolverLote,
+    request: Request,
+    usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
+) -> RespuestaLoteCuarentena:
+    resultado = await resolver_lote(
+        registros=[r.model_dump() for r in cuerpo.registros],
+        valor_canonico=cuerpo.valor_canonico,
+        analista=usuario.nombre_usuario,
+        comentario=cuerpo.comentario,
+    )
+    await registrar_accion(
+        nombre_usuario=usuario.nombre_usuario,
+        accion="RESOLVER_CUARENTENA_LOTE",
+        endpoint=str(request.url),
+        request_id=obtener_request_id(request),
+        ip_origen=obtener_ip_cliente(request),
+        detalle=f"procesados={resultado['procesados']} omitidos={resultado['omitidos']}",
+    )
+    return RespuestaLoteCuarentena(**resultado)
+
+
+@enrutador_cuarentena.post(
+    "/rechazar-lote",
+    response_model=RespuestaLoteCuarentena,
+    summary="Descarta múltiples registros de cuarentena en lote",
+    dependencies=[Depends(require_rol("analista_mdm"))],
+)
+async def rechazar_en_lote(
+    cuerpo: PeticionRechazarLote,
+    request: Request,
+    usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
+) -> RespuestaLoteCuarentena:
+    resultado = await rechazar_lote(
+        registros=[r.model_dump() for r in cuerpo.registros],
+        motivo=cuerpo.motivo,
+        analista=usuario.nombre_usuario,
+    )
+    await registrar_accion(
+        nombre_usuario=usuario.nombre_usuario,
+        accion="RECHAZAR_CUARENTENA_LOTE",
+        endpoint=str(request.url),
+        request_id=obtener_request_id(request),
+        ip_origen=obtener_ip_cliente(request),
+        detalle=f"procesados={resultado['procesados']} omitidos={resultado['omitidos']}",
+    )
+    return RespuestaLoteCuarentena(**resultado)
 
 
 @enrutador_cuarentena.patch(

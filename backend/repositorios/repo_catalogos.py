@@ -230,6 +230,7 @@ def listar_geografia(
 
     sql = """
         SELECT
+            g.ID_Geografia      AS id_geografia,
             fn.Fundo            AS fundo,
             sc.Sector           AS sector,
             md.Modulo           AS modulo,
@@ -279,4 +280,500 @@ def listar_geografia(
 
 def listar_personal(pagina: int = 1, tamano: int = 20) -> dict:
     """Lee Silver.Dim_Personal con paginación server-side."""
-    return _listar_catalogo("personal", pagina=pagina, tamano=tamano)
+    desplazamiento = (pagina - 1) * tamano
+    try:
+        with obtener_engine().connect() as con:
+            tiene_activo = bool(
+                con.execute(text("SELECT CASE WHEN COL_LENGTH('Silver.Dim_Personal', 'Es_Activo') IS NOT NULL THEN 1 ELSE 0 END")).scalar()
+            )
+            col_activo = "CAST(ISNULL(Es_Activo, 1) AS BIT) AS es_activo," if tiene_activo else "CAST(1 AS BIT) AS es_activo,"
+            sql = f"""
+                SELECT
+                    DNI                 AS dni,
+                    Nombre_Completo     AS nombre_completo,
+                    Rol                 AS rol,
+                    Sexo                AS sexo,
+                    ID_Planilla         AS id_planilla,
+                    Pct_Asertividad     AS pct_asertividad,
+                    Dias_Ausentismo     AS dias_ausentismo,
+                    {col_activo}
+                    COUNT(*) OVER()     AS total_rows
+                FROM Silver.Dim_Personal WITH (NOLOCK)
+                WHERE ID_Personal != -1
+                ORDER BY Nombre_Completo
+                OFFSET :offset ROWS FETCH NEXT :tamano ROWS ONLY
+            """
+            return _paginar(con, sql_datos=sql, params={"offset": desplazamiento, "tamano": tamano}, pagina=pagina, tamano=tamano)
+    except SQLAlchemyError:
+        log.exception("Error al listar personal")
+        raise ErrorBaseDatos()
+
+
+# ── Escritura Geografía (Silver.Dim_Geografia + catálogos) ───────────────────
+
+def _asegurar_dim_texto(con, tabla: str, col_pk: str, col_val: str, valor: str) -> int:
+    row = con.execute(text(f"SELECT TOP 1 {col_pk} FROM {tabla} WHERE {col_val} = :v"), {"v": valor}).fetchone()
+    if row:
+        return int(row[0])
+    ins = con.execute(
+        text(f"INSERT INTO {tabla} ({col_val}, Es_Activa, Fecha_Creacion) OUTPUT INSERTED.{col_pk} VALUES (:v, 1, GETDATE())"),
+        {"v": valor},
+    ).fetchone()
+    return int(ins[0])
+
+
+def _asegurar_dim_int(con, tabla: str, col_pk: str, col_val: str, valor: int) -> int:
+    row = con.execute(text(f"SELECT TOP 1 {col_pk} FROM {tabla} WHERE {col_val} = :v"), {"v": valor}).fetchone()
+    if row:
+        return int(row[0])
+    ins = con.execute(
+        text(f"INSERT INTO {tabla} ({col_val}, Es_Activa, Fecha_Creacion) OUTPUT INSERTED.{col_pk} VALUES (:v, 1, GETDATE())"),
+        {"v": valor},
+    ).fetchone()
+    return int(ins[0])
+
+
+def _resolver_ids_geografia(con, payload: dict) -> dict:
+    fundo = str(payload["fundo"]).strip()
+    sector = str(payload["sector"]).strip()
+    modulo = int(payload["modulo"]) if payload.get("modulo") is not None else 0
+    turno = int(payload["turno"]) if payload.get("turno") is not None else 0
+    valvula = (payload.get("valvula") or "SIN_VALVULA").strip() or "SIN_VALVULA"
+    cama = (payload.get("cama") or "SIN_CAMA").strip() or "SIN_CAMA"
+    return {
+        "id_fundo": _asegurar_dim_texto(con, "Silver.Dim_Fundo_Catalogo", "ID_Fundo_Catalogo", "Fundo", fundo),
+        "id_sector": _asegurar_dim_texto(con, "Silver.Dim_Sector_Catalogo", "ID_Sector_Catalogo", "Sector", sector),
+        "id_modulo": _asegurar_dim_int(con, "Silver.Dim_Modulo_Catalogo", "ID_Modulo_Catalogo", "Modulo", modulo),
+        "id_turno": _asegurar_dim_int(con, "Silver.Dim_Turno_Catalogo", "ID_Turno_Catalogo", "Turno", turno),
+        "id_valvula": _asegurar_dim_texto(con, "Silver.Dim_Valvula_Catalogo", "ID_Valvula_Catalogo", "Valvula", valvula),
+        "id_cama": _asegurar_dim_texto(con, "Silver.Dim_Cama_Catalogo", "ID_Cama_Catalogo", "Cama_Normalizada", cama),
+        "nivel": "CAMA" if payload.get("cama") else "VALVULA",
+    }
+
+
+def insertar_geografia(payload: dict) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            ids = _resolver_ids_geografia(con, payload)
+            row = con.execute(
+                text("""
+                    INSERT INTO Silver.Dim_Geografia (
+                        ID_Fundo_Catalogo, ID_Sector_Catalogo, ID_Modulo_Catalogo,
+                        ID_Turno_Catalogo, ID_Valvula_Catalogo, ID_Cama_Catalogo,
+                        Es_Test_Block, Codigo_SAP_Campo, Nivel_Granularidad,
+                        Fecha_Inicio_Vigencia, Es_Vigente
+                    )
+                    OUTPUT INSERTED.ID_Geografia
+                    VALUES (
+                        :id_fundo, :id_sector, :id_modulo,
+                        :id_turno, :id_valvula, :id_cama,
+                        :test_block, :sap, :nivel,
+                        CAST(GETDATE() AS DATE), :vigente
+                    )
+                """),
+                {
+                    **ids,
+                    "test_block": 1 if payload.get("es_test_block") else 0,
+                    "sap": payload.get("codigo_sap_campo"),
+                    "vigente": 1 if payload.get("es_vigente", True) else 0,
+                },
+            ).fetchone()
+        return {"id_geografia": int(row[0]), **payload}
+    except SQLAlchemyError:
+        log.exception("Error al insertar geografía")
+        raise ErrorBaseDatos()
+
+
+def actualizar_geografia(id_geografia: int, payload: dict) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            ids = _resolver_ids_geografia(con, payload)
+            rows = con.execute(
+                text("""
+                    UPDATE Silver.Dim_Geografia
+                    SET ID_Fundo_Catalogo = :id_fundo,
+                        ID_Sector_Catalogo = :id_sector,
+                        ID_Modulo_Catalogo = :id_modulo,
+                        ID_Turno_Catalogo = :id_turno,
+                        ID_Valvula_Catalogo = :id_valvula,
+                        ID_Cama_Catalogo = :id_cama,
+                        Es_Test_Block = :test_block,
+                        Codigo_SAP_Campo = :sap,
+                        Nivel_Granularidad = :nivel,
+                        Es_Vigente = :vigente,
+                        Fecha_Fin_Vigencia = CASE WHEN :vigente = 1 THEN NULL ELSE CAST(GETDATE() AS DATE) END
+                    WHERE ID_Geografia = :id
+                """),
+                {
+                    **ids,
+                    "id": id_geografia,
+                    "test_block": 1 if payload.get("es_test_block") else 0,
+                    "sap": payload.get("codigo_sap_campo"),
+                    "vigente": 1 if payload.get("es_vigente", True) else 0,
+                },
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe unidad geográfica con ID {id_geografia}.")
+        return {"id_geografia": id_geografia, **payload}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al actualizar geografía", extra={"id": id_geografia})
+        raise ErrorBaseDatos()
+
+
+def cambiar_vigencia_geografia(id_geografia: int, es_vigente: bool) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            rows = con.execute(
+                text("""
+                    UPDATE Silver.Dim_Geografia
+                    SET Es_Vigente = :vig,
+                        Fecha_Fin_Vigencia = CASE WHEN :vig = 1 THEN NULL ELSE CAST(GETDATE() AS DATE) END
+                    WHERE ID_Geografia = :id
+                """),
+                {"id": id_geografia, "vig": 1 if es_vigente else 0},
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe unidad geográfica con ID {id_geografia}.")
+        return {"id_geografia": id_geografia, "es_vigente": es_vigente}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al cambiar vigencia de geografía", extra={"id": id_geografia})
+        raise ErrorBaseDatos()
+
+
+# ── Escritura Variedades MDM (MDM.Catalogo_Variedades) ───────────────────────
+
+def insertar_variedad_mdm(nombre_canonico: str, breeder: str | None, es_activa: bool = True) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            row = con.execute(
+                text("""
+                    INSERT INTO MDM.Catalogo_Variedades
+                        (Nombre_Canonico, Breeder, Es_Activa, Fecha_Creacion)
+                    OUTPUT INSERTED.Nombre_Canonico AS nombre_canonico,
+                           INSERTED.Breeder AS breeder,
+                           INSERTED.Es_Activa AS es_activa
+                    VALUES (:nombre, :breeder, :activa, GETDATE())
+                """),
+                {"nombre": nombre_canonico.strip(), "breeder": breeder, "activa": 1 if es_activa else 0},
+            ).fetchone()
+        return dict(row._mapping)
+    except SQLAlchemyError as exc:
+        msg = str(exc.orig) if hasattr(exc, "orig") else str(exc)
+        if "UNIQUE" in msg.upper() or "DUPLICATE" in msg.upper():
+            raise ValueError(f"Ya existe la variedad MDM '{nombre_canonico}'.")
+        log.exception("Error al insertar variedad MDM")
+        raise ErrorBaseDatos()
+
+
+def actualizar_variedad_mdm(nombre_actual: str, nombre_canonico: str, breeder: str | None, es_activa: bool) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            row = con.execute(
+                text("""
+                    UPDATE MDM.Catalogo_Variedades
+                    SET Nombre_Canonico = :nuevo,
+                        Breeder = :breeder,
+                        Es_Activa = :activa,
+                        Fecha_Modificacion = GETDATE()
+                    OUTPUT INSERTED.Nombre_Canonico AS nombre_canonico,
+                           INSERTED.Breeder AS breeder,
+                           INSERTED.Es_Activa AS es_activa
+                    WHERE Nombre_Canonico = :actual
+                """),
+                {
+                    "actual": nombre_actual,
+                    "nuevo": nombre_canonico.strip(),
+                    "breeder": breeder,
+                    "activa": 1 if es_activa else 0,
+                },
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"No existe la variedad MDM '{nombre_actual}'.")
+        return dict(row._mapping)
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al actualizar variedad MDM")
+        raise ErrorBaseDatos()
+
+
+def cambiar_estado_variedad_mdm(nombre_canonico: str, es_activa: bool) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            row = con.execute(
+                text("""
+                    UPDATE MDM.Catalogo_Variedades
+                    SET Es_Activa = :activa, Fecha_Modificacion = GETDATE()
+                    OUTPUT INSERTED.Nombre_Canonico AS nombre_canonico,
+                           INSERTED.Breeder AS breeder,
+                           INSERTED.Es_Activa AS es_activa
+                    WHERE Nombre_Canonico = :nombre
+                """),
+                {"nombre": nombre_canonico, "activa": 1 if es_activa else 0},
+            ).fetchone()
+        if row is None:
+            raise ValueError(f"No existe la variedad MDM '{nombre_canonico}'.")
+        return dict(row._mapping)
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al cambiar estado variedad MDM")
+        raise ErrorBaseDatos()
+
+
+# ── Campañas (Silver.Dim_Campana) ────────────────────────────────────────────
+
+def listar_campanas(pagina: int = 1, tamano: int = 50) -> dict:
+    offset = (pagina - 1) * tamano
+    sql = """
+        SELECT
+            ID_Campana AS id_campana,
+            CAST(Anio_Cosecha AS VARCHAR(20)) AS codigo,
+            Nombre_Campana AS nombre_campana,
+            COALESCE(
+                CONVERT(VARCHAR(10), Fecha_Inicio_Campana, 23),
+                CONVERT(VARCHAR(10), Fecha_Inicio_Poda, 23),
+                CAST(Anio_Cosecha AS VARCHAR(4)) + '-01-01'
+            ) AS fecha_inicio,
+            COALESCE(
+                CONVERT(VARCHAR(10), Fecha_Fin_Campana, 23),
+                CONVERT(VARCHAR(10), Fecha_Fin_Evaluacion, 23),
+                CAST(Anio_Cosecha AS VARCHAR(4)) + '-12-31'
+            ) AS fecha_fin,
+            CAST(Es_Activa AS BIT) AS es_activa,
+            CAST(CASE WHEN UPPER(ISNULL(Estado, '')) = 'CERRADA' THEN 1 ELSE 0 END AS BIT) AS cerrada,
+            Estado AS descripcion,
+            COUNT(*) OVER() AS total_rows
+        FROM Silver.Dim_Campana WITH (NOLOCK)
+        WHERE ID_Campana != 0
+        ORDER BY Es_Activa DESC, Anio_Cosecha DESC, ID_Campana DESC
+        OFFSET :offset ROWS FETCH NEXT :tamano ROWS ONLY
+    """
+    try:
+        with obtener_engine().connect() as con:
+            return _paginar(con, sql_datos=sql, params={"offset": offset, "tamano": tamano}, pagina=pagina, tamano=tamano)
+    except SQLAlchemyError:
+        log.exception("Error al listar campañas")
+        raise ErrorBaseDatos()
+
+
+def _extraer_anio(codigo: str | None, fecha_inicio: str) -> int:
+    for cand in (codigo or "", fecha_inicio or ""):
+        digitos = "".join(ch for ch in cand if ch.isdigit())
+        if len(digitos) >= 4:
+            return int(digitos[:4])
+    return 2026
+
+
+def insertar_campana(payload: dict) -> dict:
+    anio = _extraer_anio(payload.get("codigo"), payload["fecha_inicio"])
+    es_activa = bool(payload.get("es_activa", True))
+    estado = (payload.get("descripcion") or ("ACTIVA" if es_activa else "INACTIVA"))[:50]
+    try:
+        with obtener_engine().begin() as con:
+            row = con.execute(
+                text("""
+                    INSERT INTO Silver.Dim_Campana (
+                        Anio_Cosecha, Nombre_Campana, Estado, Es_Activa, Fecha_Creacion,
+                        Fecha_Inicio_Campana, Fecha_Fin_Campana, Es_Vigente_Operacion
+                    )
+                    OUTPUT INSERTED.ID_Campana
+                    VALUES (:anio, :nombre, :estado, :activa, GETDATE(), :fi, :ff, :activa)
+                """),
+                {
+                    "anio": anio,
+                    "nombre": payload["nombre_campana"].strip(),
+                    "estado": estado,
+                    "activa": 1 if es_activa else 0,
+                    "fi": payload["fecha_inicio"],
+                    "ff": payload["fecha_fin"],
+                },
+            ).fetchone()
+        return {"id_campana": int(row[0]), **payload}
+    except SQLAlchemyError:
+        log.exception("Error al crear campaña")
+        raise ErrorBaseDatos()
+
+
+def actualizar_campana(id_campana: int, payload: dict) -> dict:
+    anio = _extraer_anio(payload.get("codigo"), payload["fecha_inicio"])
+    es_activa = bool(payload.get("es_activa", True))
+    estado = (payload.get("descripcion") or ("ACTIVA" if es_activa else "INACTIVA"))[:50]
+    try:
+        with obtener_engine().begin() as con:
+            rows = con.execute(
+                text("""
+                    UPDATE Silver.Dim_Campana
+                    SET Anio_Cosecha = :anio,
+                        Nombre_Campana = :nombre,
+                        Estado = :estado,
+                        Es_Activa = :activa,
+                        Fecha_Inicio_Campana = :fi,
+                        Fecha_Fin_Campana = :ff,
+                        Es_Vigente_Operacion = :activa
+                    WHERE ID_Campana = :id
+                """),
+                {
+                    "id": id_campana,
+                    "anio": anio,
+                    "nombre": payload["nombre_campana"].strip(),
+                    "estado": estado,
+                    "activa": 1 if es_activa else 0,
+                    "fi": payload["fecha_inicio"],
+                    "ff": payload["fecha_fin"],
+                },
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe campaña con ID {id_campana}.")
+        return {"id_campana": id_campana, **payload}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al actualizar campaña", extra={"id": id_campana})
+        raise ErrorBaseDatos()
+
+
+def cambiar_estado_campana(id_campana: int, activar: bool) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            rows = con.execute(
+                text("""
+                    UPDATE Silver.Dim_Campana
+                    SET Es_Activa = :activa,
+                        Es_Vigente_Operacion = :activa,
+                        Estado = :estado
+                    WHERE ID_Campana = :id
+                """),
+                {"id": id_campana, "activa": 1 if activar else 0, "estado": "ACTIVA" if activar else "CERRADA"},
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe campaña con ID {id_campana}.")
+        return {"id_campana": id_campana, "es_activa": activar, "cerrada": not activar}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al cambiar estado de campaña", extra={"id": id_campana})
+        raise ErrorBaseDatos()
+
+
+# ── Escritura Personal e Incidencias (Silver.Dim_Personal + MDM.Cuarentena) ──
+
+def insertar_personal(payload: dict) -> dict:
+    dni = payload["dni"].strip()
+    try:
+        with obtener_engine().begin() as con:
+            existe = con.execute(
+                text("SELECT TOP 1 1 FROM Silver.Dim_Personal WHERE DNI = :dni"),
+                {"dni": dni},
+            ).fetchone()
+            if existe:
+                raise ValueError(f"Ya existe un operario con DNI '{dni}'.")
+            con.execute(
+                text("""
+                    INSERT INTO Silver.Dim_Personal (DNI, Nombre_Completo, Rol, Sexo, ID_Planilla)
+                    VALUES (:dni, :nombre, :rol, :sexo, :planilla)
+                """),
+                {
+                    "dni": dni,
+                    "nombre": payload["nombre_completo"].strip(),
+                    "rol": payload.get("rol"),
+                    "sexo": payload.get("sexo"),
+                    "planilla": payload.get("id_planilla"),
+                },
+            )
+        return {"dni": dni, "nombre_completo": payload["nombre_completo"].strip()}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al insertar personal", extra={"dni": dni})
+        raise ErrorBaseDatos()
+
+
+def actualizar_personal(dni: str, payload: dict) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            rows = con.execute(
+                text("""
+                    UPDATE Silver.Dim_Personal
+                    SET Nombre_Completo = :nombre,
+                        Rol = :rol,
+                        Sexo = :sexo,
+                        ID_Planilla = :planilla
+                    WHERE DNI = :dni
+                """),
+                {
+                    "dni": dni.strip(),
+                    "nombre": payload["nombre_completo"].strip(),
+                    "rol": payload.get("rol"),
+                    "sexo": payload.get("sexo"),
+                    "planilla": payload.get("id_planilla"),
+                },
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe operario con DNI '{dni}'.")
+        return {"dni": dni.strip()}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al actualizar personal", extra={"dni": dni})
+        raise ErrorBaseDatos()
+
+
+def cambiar_estado_personal(dni: str, activo: bool) -> dict:
+    try:
+        with obtener_engine().begin() as con:
+            con.execute(text("""
+                IF COL_LENGTH('Silver.Dim_Personal', 'Es_Activo') IS NULL
+                    ALTER TABLE Silver.Dim_Personal ADD Es_Activo BIT NOT NULL DEFAULT 1;
+            """))
+            rows = con.execute(
+                text("UPDATE Silver.Dim_Personal SET Es_Activo = :a WHERE DNI = :dni"),
+                {"a": 1 if activo else 0, "dni": dni.strip()},
+            ).rowcount
+        if rows == 0:
+            raise ValueError(f"No existe operario con DNI '{dni}'.")
+        return {"dni": dni.strip(), "es_activo": activo}
+    except ValueError:
+        raise
+    except SQLAlchemyError:
+        log.exception("Error al cambiar estado de personal", extra={"dni": dni})
+        raise ErrorBaseDatos()
+
+
+def listar_incidencias_personal(dni: str, pagina: int = 1, tamano: int = 50, estado: str | None = None) -> dict:
+    offset = (pagina - 1) * tamano
+    dni_limpio = dni.strip()
+    cond_estado = "AND Estado = :est" if estado and estado.lower() != "all" else ""
+    params: dict = {"dni": f"%{dni_limpio}%", "offset": offset, "tamano": tamano}
+    if cond_estado:
+        params["est"] = estado.upper()
+
+    sql = f"""
+        SELECT
+            CAST(ID_Cuarentena AS VARCHAR(30)) AS id_registro,
+            Tabla_Origen        AS tabla_origen,
+            Campo_Origen        AS columna_origen,
+            ISNULL(Valor_Recibido, '') AS valor_raw,
+            Valor_Corregido     AS valor_corregido,
+            NULL                AS nombre_archivo,
+            CONVERT(VARCHAR(19), Fecha_Ingreso, 120) AS fecha_ingreso,
+            Estado              AS estado,
+            Motivo              AS motivo,
+            ID_Registro_Origen  AS id_registro_origen,
+            COUNT(*) OVER()     AS total_rows
+        FROM MDM.Cuarentena WITH (NOLOCK)
+        WHERE (ISNULL(Valor_Recibido, '') LIKE :dni OR ISNULL(Motivo, '') LIKE :dni)
+          {cond_estado}
+        ORDER BY Fecha_Ingreso DESC, ID_Cuarentena DESC
+        OFFSET :offset ROWS FETCH NEXT :tamano ROWS ONLY
+    """
+    try:
+        with obtener_engine().connect() as con:
+            return _paginar(con, sql_datos=sql, params=params, pagina=pagina, tamano=tamano)
+    except SQLAlchemyError:
+        log.exception("Error al listar incidencias de personal", extra={"dni": dni_limpio})
+        raise ErrorBaseDatos()

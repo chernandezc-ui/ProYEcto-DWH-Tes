@@ -37,15 +37,16 @@ class RespuestaOperacionVariedad(BaseModel):
 
 class RespuestaGeografia(BaseModel):
     """Fila de Silver.Dim_Geografia."""
-    fundo:        str | None
-    sector:       str | None
-    modulo:       int | None
-    turno:        int | None
-    valvula:      str | None
-    cama:         str | None
-    es_test_block: bool
+    id_geografia:     int | None = None
+    fundo:            str | None
+    sector:           str | None
+    modulo:           int | None
+    turno:            int | None
+    valvula:          str | None
+    cama:             str | None
+    es_test_block:    bool
     codigo_sap_campo: str | None
-    es_vigente:    bool
+    es_vigente:       bool
 
     model_config = {"from_attributes": True}
 
@@ -58,6 +59,7 @@ class RespuestaPersonal(BaseModel):
     id_planilla:       str | None
     pct_asertividad:   float | None
     dias_ausentismo:   int | None
+    es_activo:         bool | None = True
 
     model_config = {"from_attributes": True}
 

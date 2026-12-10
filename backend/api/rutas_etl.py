@@ -23,8 +23,10 @@ import asyncio
 import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Query, Request, status
+from pydantic import BaseModel, Field
 from sse_starlette.sse import EventSourceResponse
+import repositorios.repo_programaciones as repo_programaciones
 
 from nucleo.auth import UsuarioActual, obtener_usuario_actual, require_rol
 from nucleo.excepciones import ErrorRecursoNoEncontrado
@@ -317,3 +319,130 @@ async def cancelar(
     if not cancelado:
         return {"mensaje": "La corrida ya no estaba en estado activo.", "cancelado": False}
     return {"mensaje": "Cancelación solicitada. El runner detendrá el proceso en breve.", "cancelado": True}
+
+
+# ── Programaciones ETL (Control.Programacion_ETL) ────────────────────────────
+
+class PeticionProgramacionEtl(BaseModel):
+    nombre: str = Field(min_length=1, max_length=150)
+    descripcion: str | None = Field(default=None, max_length=500)
+    activo: bool = True
+    tipo_frecuencia: str = Field(default="DIARIO", pattern="^(DIARIO|SEMANAL|INTERVALO_HORAS)$")
+    zona_horaria: str = Field(default="America/Lima", max_length=64)
+    hora_ejecucion: str | None = Field(default=None, max_length=8)
+    dias_semana: list[str] | None = None
+    intervalo_horas: int | None = Field(default=None, ge=1, le=168)
+    modo_ejecucion: str = Field(default="completo", pattern="^(completo|facts)$")
+    facts: list[str] | None = None
+    incluir_dependencias: bool = True
+    refrescar_gold: bool = True
+    forzar_relectura: bool = False
+    max_reintentos: int = Field(default=1, ge=0, le=5)
+    timeout_seg: int = Field(default=3600, ge=60, le=86400)
+    evitar_solapamiento: bool = True
+
+
+class PeticionPatchProgramacionEtl(BaseModel):
+    nombre: str | None = Field(default=None, min_length=1, max_length=150)
+    descripcion: str | None = Field(default=None, max_length=500)
+    activo: bool | None = None
+    tipo_frecuencia: str | None = Field(default=None, pattern="^(DIARIO|SEMANAL|INTERVALO_HORAS)$")
+    zona_horaria: str | None = Field(default=None, max_length=64)
+    hora_ejecucion: str | None = Field(default=None, max_length=8)
+    dias_semana: list[str] | None = None
+    intervalo_horas: int | None = Field(default=None, ge=1, le=168)
+    modo_ejecucion: str | None = Field(default=None, pattern="^(completo|facts)$")
+    facts: list[str] | None = None
+    incluir_dependencias: bool | None = None
+    refrescar_gold: bool | None = None
+    forzar_relectura: bool | None = None
+    max_reintentos: int | None = Field(default=None, ge=0, le=5)
+    timeout_seg: int | None = Field(default=None, ge=60, le=86400)
+    evitar_solapamiento: bool | None = None
+
+
+@enrutador_etl.get(
+    "/programaciones",
+    summary="Lista programaciones ETL",
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def listar_programaciones_etl() -> list[dict]:
+    return await asyncio.to_thread(repo_programaciones.listar_programaciones)
+
+
+@enrutador_etl.post(
+    "/programaciones",
+    status_code=status.HTTP_201_CREATED,
+    summary="Crea una programación ETL",
+    dependencies=[Depends(require_rol("operador_etl"))],
+)
+async def crear_programacion_etl(
+    cuerpo: PeticionProgramacionEtl,
+    usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
+) -> dict:
+    return await asyncio.to_thread(
+        repo_programaciones.crear_programacion,
+        cuerpo.model_dump(),
+        usuario.nombre_usuario,
+    )
+
+
+@enrutador_etl.patch(
+    "/programaciones/{id_programacion}",
+    summary="Actualiza o pausa una programación ETL",
+    dependencies=[Depends(require_rol("operador_etl"))],
+)
+async def actualizar_programacion_etl(
+    id_programacion: int,
+    cuerpo: PeticionPatchProgramacionEtl,
+    usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
+) -> dict:
+    return await asyncio.to_thread(
+        repo_programaciones.actualizar_programacion,
+        id_programacion,
+        cuerpo.model_dump(exclude_unset=True),
+        usuario.nombre_usuario,
+    )
+
+
+@enrutador_etl.delete(
+    "/programaciones/{id_programacion}",
+    summary="Elimina una programación ETL",
+    dependencies=[Depends(require_rol("operador_etl"))],
+)
+async def eliminar_programacion_etl(id_programacion: int) -> dict:
+    await asyncio.to_thread(repo_programaciones.eliminar_programacion, id_programacion)
+    return {"ok": True, "mensaje": f"Programación #{id_programacion} eliminada."}
+
+
+@enrutador_etl.post(
+    "/programaciones/{id_programacion}/ejecutar",
+    response_model=RespuestaCorridaIniciada,
+    summary="Dispara manualmente una programación ETL",
+    dependencies=[Depends(require_rol("operador_etl")), Depends(_rl_iniciar)],
+)
+async def ejecutar_programacion_etl(
+    id_programacion: int,
+    usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
+) -> RespuestaCorridaIniciada:
+    prog = await asyncio.to_thread(repo_programaciones.obtener_programacion, id_programacion)
+    datos = await iniciar_corrida(
+        iniciado_por=usuario.nombre_usuario,
+        comentario=f"Disparo manual programación #{id_programacion}: {prog['nombre']}",
+        modo_ejecucion=prog["modo_ejecucion"],
+        facts=prog["facts"] or None,
+        incluir_dependencias=prog["incluir_dependencias"],
+        refrescar_gold=prog["refrescar_gold"],
+        forzar_relectura_bronce=prog["forzar_relectura"],
+    )
+    await asyncio.to_thread(
+        repo_programaciones.marcar_disparo, id_programacion, datos["id_corrida"], datos.get("estado", "PENDIENTE"),
+    )
+    return RespuestaCorridaIniciada(
+        id_corrida=datos["id_corrida"],
+        id_log=datos.get("id_log"),
+        iniciado_por=datos["iniciado_por"],
+        fecha_inicio=datos["fecha_inicio"],
+        url_stream=f"/api/v1/etl/corridas/{datos['id_corrida']}/eventos",
+        estado=datos.get("estado", "PENDIENTE"),
+    )

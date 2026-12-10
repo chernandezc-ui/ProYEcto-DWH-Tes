@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 
 class RespuestaRegla(BaseModel):
+    id_regla:        int | None = None
     tabla_destino:   str | None
     columna:         str | None
     tipo_validacion: str | None

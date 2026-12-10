@@ -11,6 +11,7 @@ Contrato:
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 
 from sqlalchemy import text
@@ -21,6 +22,83 @@ from nucleo.excepciones import ErrorBaseDatos, ErrorRecursoNoEncontrado
 from nucleo.logging import obtener_logger
 
 log = obtener_logger(__name__)
+_TABLA_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
+
+
+def _clasificar_tipo_error(columna: str, motivo: str | None) -> str:
+    m = (motivo or "").upper()
+    c = (columna or "").upper()
+    if "DUPLIC" in m:
+        return "DUPLICADO"
+    if any(k in c for k in ("FUNDO", "SECTOR", "MODULO", "TURNO", "VALVULA", "CAMA", "GEOGRAF")):
+        return "GEOGRAFIA_MAESTRO"
+    if any(k in m for k in ("HOMOLOG", "LEVENSHTEIN", "CATALOGO", "VARIEDAD")):
+        return "HOMOLOGACION"
+    return "REGLA_DQ"
+
+
+def _parsear_pares_valor(columna: str, valor_raw: str | None) -> list[dict]:
+    texto = (valor_raw or "").strip()
+    if not texto:
+        return []
+    if "=" in texto and ("|" in texto or "," in texto or ";" in texto):
+        pares = []
+        for parte in re.split(r"[|,;]+", texto):
+            if "=" in parte:
+                k, v = parte.split("=", 1)
+                if k.strip():
+                    pares.append({"campo": k.strip(), "valor": v.strip()})
+        if pares:
+            return pares
+    return [{"campo": columna or "valor", "valor": texto}]
+
+
+def _cargar_contexto_bronce(con, fila: dict) -> dict:
+    tabla_raw = str(fila.get("tabla_origen") or "").strip()
+    columna = str(fila.get("columna_origen") or "").strip()
+    motivo = fila.get("motivo")
+    id_origen = fila.get("id_registro_origen")
+
+    tabla_bronce = tabla_raw if "." in tabla_raw else (f"Bronce.{tabla_raw}" if tabla_raw else None)
+    columna_pk = None
+    fila_bronce = None
+
+    if tabla_bronce and _TABLA_IDENT_RE.match(tabla_bronce) and id_origen is not None:
+        esquema, nombre = tabla_bronce.split(".", 1)
+        try:
+            pk_row = con.execute(
+                text("""
+                    SELECT TOP 1 COLUMN_NAME
+                    FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = :s AND TABLE_NAME = :t
+                    ORDER BY ORDINAL_POSITION
+                """),
+                {"s": esquema, "t": nombre},
+            ).fetchone()
+            if pk_row:
+                columna_pk = str(pk_row[0])
+                reg = con.execute(
+                    text(f"SELECT TOP 1 * FROM [{esquema}].[{nombre}] WITH (NOLOCK) WHERE [{columna_pk}] = :id_orig"),
+                    {"id_orig": id_origen},
+                ).fetchone()
+                if reg:
+                    fila_bronce = {
+                        k: (v.isoformat() if hasattr(v, "isoformat") else v)
+                        for k, v in dict(reg._mapping).items()
+                    }
+        except SQLAlchemyError:
+            log.debug("Sin contexto Bronce para registro de cuarentena", extra={"tabla": tabla_bronce})
+
+    return {
+        "tipo_error": _clasificar_tipo_error(columna, motivo),
+        "columnas_afectadas": [columna] if columna else [],
+        "pares_clave_valor": _parsear_pares_valor(columna, fila.get("valor_raw")),
+        "tabla_bronce_resuelta": tabla_bronce,
+        "columna_pk_bronce": columna_pk,
+        "columnas_resaltadas_bronce": [columna] if columna else [],
+        "fila_bronce": fila_bronce,
+        "fila_original": None,
+    }
 
 
 def listar_pendientes(
@@ -28,40 +106,44 @@ def listar_pendientes(
     tamano: int = 20,
     tabla_filtro: str | None = None,
     estado_filtro: str | None = "PENDIENTE",
+    id_registro: str | None = None,
+    q: str | None = None,
+    columna: str | None = None,
+    incluir_contexto: bool = False,
 ) -> dict:
-    """
-    Lista registros PENDIENTES de MDM.Cuarentena con paginación server-side.
-
-    Implementación: dos queries separadas — COUNT(*) y SELECT … OFFSET …
-    En SQL Server con índice sobre (Estado, Fecha_Ingreso DESC) esto
-    es más rápido que `COUNT(*) OVER()` (no recorre la ventana entera
-    por cada fila).
-
-    Retorna: {total, pagina, tamano, datos: list[dict]}
-    """
+    """Lista registros de MDM.Cuarentena con paginación y filtros server-side."""
     offset = (pagina - 1) * tamano
     parametros: dict = {"offset": offset, "tamano": tamano}
-    clausula_filtro = ""
-    if tabla_filtro:
-        clausula_filtro = "AND Tabla_Origen LIKE :tabla_filtro"
-        parametros["tabla_filtro"] = f"%{tabla_filtro}%"
+    condiciones: list[str] = ["1=1"]
 
-    clausula_estado = ""
     if estado_filtro:
-        clausula_estado = "WHERE Estado = :estado_filtro"
+        condiciones.append("Estado = :estado_filtro")
         parametros["estado_filtro"] = estado_filtro
-    else:
-        clausula_estado = "WHERE 1=1"
+    if tabla_filtro:
+        condiciones.append("Tabla_Origen LIKE :tabla_filtro")
+        parametros["tabla_filtro"] = f"%{tabla_filtro}%"
+    if id_registro and id_registro.strip():
+        id_limpio = id_registro.strip()
+        if not id_limpio.isdigit():
+            return {"total": 0, "pagina": pagina, "tamano": tamano, "datos": []}
+        condiciones.append("ID_Cuarentena = :id_registro")
+        parametros["id_registro"] = int(id_limpio)
+    if columna and columna.strip():
+        condiciones.append("Campo_Origen = :columna")
+        parametros["columna"] = columna.strip()
+    if q and q.strip():
+        condiciones.append(
+            "(ISNULL(Valor_Recibido, '') LIKE :q OR ISNULL(Motivo, '') LIKE :q "
+            "OR Campo_Origen LIKE :q OR Tabla_Origen LIKE :q)"
+        )
+        parametros["q"] = f"%{q.strip()}%"
+
+    where_sql = "WHERE " + " AND ".join(condiciones)
 
     try:
         with obtener_engine().connect() as con:
             total_row = con.execute(
-                text(f"""
-                    SELECT COUNT(*) AS total
-                    FROM MDM.Cuarentena WITH (NOLOCK)
-                    {clausula_estado}
-                    {clausula_filtro}
-                """),
+                text(f"SELECT COUNT(*) AS total FROM MDM.Cuarentena WITH (NOLOCK) {where_sql}"),
                 parametros,
             ).fetchone()
             total = int(total_row._mapping["total"]) if total_row else 0
@@ -75,7 +157,7 @@ def listar_pendientes(
                         CAST(ID_Cuarentena AS VARCHAR(30)) AS id_registro,
                         Tabla_Origen        AS tabla_origen,
                         Campo_Origen        AS columna_origen,
-                        Valor_Recibido      AS valor_raw,
+                        ISNULL(Valor_Recibido, '') AS valor_raw,
                         Valor_Corregido     AS valor_corregido,
                         NULL                AS nombre_archivo,
                         CONVERT(VARCHAR(19), Fecha_Ingreso, 120) AS fecha_ingreso,
@@ -83,19 +165,23 @@ def listar_pendientes(
                         Motivo              AS motivo,
                         ID_Registro_Origen  AS id_registro_origen
                     FROM MDM.Cuarentena WITH (NOLOCK)
-                    {clausula_estado}
-                    {clausula_filtro}
+                    {where_sql}
                     ORDER BY Fecha_Ingreso DESC, ID_Cuarentena DESC
                     OFFSET :offset ROWS FETCH NEXT :tamano ROWS ONLY
                 """),
                 parametros,
             ).fetchall()
 
+            datos = [dict(f._mapping) for f in filas]
+            if incluir_contexto:
+                for item in datos:
+                    item["contexto"] = _cargar_contexto_bronce(con, item)
+
         return {
             "total":  total,
             "pagina": pagina,
             "tamano": tamano,
-            "datos":  [dict(f._mapping) for f in filas],
+            "datos":  datos,
         }
     except SQLAlchemyError:
         log.exception("Error al listar cuarentena")
