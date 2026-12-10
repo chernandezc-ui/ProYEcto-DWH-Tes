@@ -13,21 +13,16 @@ import re
 from typing import Annotated
 from nucleo.auth import UsuarioActual, obtener_usuario_actual, require_rol
 from nucleo.conexion import obtener_engine
-from nucleo.etl_catalogo import es_tabla_consultable
+from nucleo.etl_catalogo import cargar_rutas_bronce, es_tabla_consultable
 from servicios.servicio_ingesta import validar_csv_polars
 
 enrutador_ingesta = APIRouter(prefix="/v1/ingesta", tags=["Ingesta"])
 
 _ETL_DATA_DIR = Path(__file__).resolve().parents[2] / "ETL" / "data"
 _MAX_EXCEL_BYTES = 50 * 1024 * 1024
-_CARPETAS_EXCEL: tuple[str, ...] = (
-    "conteo_fruta", "peladas", "ciclos_fenologicos", "evaluacion_pesos",
-    "induccion_floral", "floracion", "evaluacion_vegetativa", "tasa_crecimiento_brotes",
-    "evaluacion_calidad_poda", "fisiologia", "calibres", "tareos", "fiscalizacion",
-    "seguimiento_errores", "pintado_flores", "reporte_cosecha", "cierre_mapas_cosecha",
-    "reporte_clima", "data_sap", "proyeccion_pesos", "telemetria_clima",
-    "base_plantas_area", "censo_plantas",
-)
+# Misma fuente que el ETL: carpetas, alias de nombres y marca `.procesado.json`.
+_RUTAS_ETL = cargar_rutas_bronce()
+_CARPETAS_EXCEL: tuple[str, ...] = tuple(_RUTAS_ETL.RUTAS)
 _CARPETAS_EXCEL_SET = frozenset(_CARPETAS_EXCEL)
 _ESTADOS_EXCEL = frozenset({"entrada", "procesados", "rechazados"})
 
@@ -51,10 +46,9 @@ def _inferir_carpeta_excel(nombre: str, carpeta_destino: str | None) -> str:
         if c not in _CARPETAS_EXCEL_SET:
             raise HTTPException(status_code=400, detail=f"Carpeta destino no permitida: '{c}'.")
         return c
-    stem = re.sub(r"[^a-z0-9]+", "_", Path(nombre).stem.lower())
-    for c in _CARPETAS_EXCEL:
-        if c in stem:
-            return c
+    inferida = _RUTAS_ETL._inferir_carpeta_por_archivo(nombre)
+    if inferida:
+        return inferida
     raise HTTPException(
         status_code=400,
         detail="No se pudo inferir la carpeta destino por el nombre del archivo; selecciona una carpeta explícita.",
@@ -154,7 +148,7 @@ async def listar_archivos_excel(
                     "tamano_bytes": st.st_size,
                     "fecha_modificacion": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat(),
                     "estado": est,
-                    "tiene_marca_procesado": (sub / f"{item.name}.done").exists(),
+                    "tiene_marca_procesado": _RUTAS_ETL._archivo_tiene_marca_vigente(item),
                 })
     return {"carpetas": list(_CARPETAS_EXCEL), "archivos": archivos}
 

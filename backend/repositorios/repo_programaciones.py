@@ -1,9 +1,10 @@
-"""CRUD de programaciones ETL en Control.Programacion_ETL (creada bajo demanda)."""
+"""CRUD de programaciones ETL en Control.Programacion_ETL (migración fase72)."""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -13,39 +14,9 @@ from nucleo.excepciones import ErrorBaseDatos, ErrorRecursoNoEncontrado
 from nucleo.logging import obtener_logger
 
 log = obtener_logger(__name__)
+_ERROR_BD = "Error en Control.Programacion_ETL. Verifique que la migración fase72 esté aplicada."
 
-_DDL_PROGRAMACION = """
-IF OBJECT_ID('Control.Programacion_ETL', 'U') IS NULL
-BEGIN
-    CREATE TABLE Control.Programacion_ETL (
-        ID_Programacion       INT IDENTITY(1,1) PRIMARY KEY,
-        Nombre                NVARCHAR(150) NOT NULL,
-        Descripcion           NVARCHAR(500) NULL,
-        Activo                BIT NOT NULL DEFAULT 1,
-        Tipo_Frecuencia       VARCHAR(30) NOT NULL,
-        Zona_Horaria          VARCHAR(64) NOT NULL DEFAULT 'America/Lima',
-        Hora_Ejecucion        VARCHAR(8) NULL,
-        Dias_Semana_Json      NVARCHAR(200) NOT NULL DEFAULT '[]',
-        Intervalo_Horas       INT NULL,
-        Modo_Ejecucion        VARCHAR(20) NOT NULL DEFAULT 'completo',
-        Facts_Json            NVARCHAR(MAX) NOT NULL DEFAULT '[]',
-        Incluir_Dependencias  BIT NOT NULL DEFAULT 1,
-        Refrescar_Gold        BIT NOT NULL DEFAULT 1,
-        Forzar_Relectura      BIT NOT NULL DEFAULT 0,
-        Max_Reintentos        INT NOT NULL DEFAULT 1,
-        Timeout_Seg           INT NOT NULL DEFAULT 3600,
-        Evitar_Solapamiento   BIT NOT NULL DEFAULT 1,
-        Ultima_Ejecucion_UTC  DATETIME2 NULL,
-        Proxima_Ejecucion_UTC DATETIME2 NULL,
-        Ultima_Corrida_ID     VARCHAR(36) NULL,
-        Ultimo_Estado         VARCHAR(30) NULL,
-        Creado_Por            VARCHAR(100) NOT NULL,
-        Actualizado_Por       VARCHAR(100) NOT NULL,
-        Fecha_Creacion        DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
-        Fecha_Actualizacion   DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME()
-    );
-END;
-"""
+_DIAS = {"LUN": 0, "MAR": 1, "MIE": 2, "JUE": 3, "VIE": 4, "SAB": 5, "DOM": 6}
 
 
 def _calcular_proxima_utc(
@@ -53,22 +24,34 @@ def _calcular_proxima_utc(
     tipo_frecuencia: str,
     hora_ejecucion: str | None,
     intervalo_horas: int | None,
+    zona_horaria: str | None = "America/Lima",
+    dias_semana: list[str] | None = None,
+    ahora_utc: datetime | None = None,
 ) -> datetime | None:
+    """Próxima ejecución en UTC naive; hora y días se interpretan en `zona_horaria`."""
     if not activo:
         return None
-    ahora = datetime.now(tz=timezone.utc).replace(tzinfo=None)
+    ahora = ahora_utc or datetime.now(tz=timezone.utc)
     if tipo_frecuencia == "INTERVALO_HORAS":
-        return ahora + timedelta(hours=max(1, int(intervalo_horas or 6)))
-    if hora_ejecucion and ":" in hora_ejecucion:
-        try:
-            hh, mm = (int(p) for p in hora_ejecucion.split(":", 1))
-            candidata = ahora.replace(hour=hh % 24, minute=mm % 60, second=0, microsecond=0)
-            if candidata <= ahora:
-                candidata += timedelta(days=1)
-            return candidata
-        except ValueError:
-            pass
-    return ahora + timedelta(days=1)
+        return (ahora + timedelta(hours=max(1, int(intervalo_horas or 6)))).replace(tzinfo=None)
+    try:
+        tz = ZoneInfo(zona_horaria or "America/Lima")
+    except (ZoneInfoNotFoundError, ValueError):
+        tz = ZoneInfo("America/Lima")
+    local = ahora.astimezone(tz)
+    try:
+        hh, mm = (int(p) for p in (hora_ejecucion or "06:00").split(":")[:2])
+    except ValueError:
+        hh, mm = 6, 0
+    permitidos = {_DIAS[d.upper()] for d in (dias_semana or []) if d.upper() in _DIAS}
+    if tipo_frecuencia != "SEMANAL" or not permitidos:
+        permitidos = set(range(7))
+    candidata = local.replace(hour=hh % 24, minute=mm % 60, second=0, microsecond=0)
+    for _ in range(8):
+        if candidata > local and candidata.weekday() in permitidos:
+            break
+        candidata += timedelta(days=1)
+    return candidata.astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _fila_a_dict(row) -> dict:
@@ -100,27 +83,21 @@ def _fila_a_dict(row) -> dict:
     }
 
 
-def _asegurar_tabla(con) -> None:
-    con.execute(text(_DDL_PROGRAMACION))
-
-
 def listar_programaciones() -> list[dict]:
     try:
-        with obtener_engine().begin() as con:
-            _asegurar_tabla(con)
+        with obtener_engine().connect() as con:
             filas = con.execute(
                 text("SELECT * FROM Control.Programacion_ETL ORDER BY Activo DESC, ID_Programacion DESC")
             ).fetchall()
         return [_fila_a_dict(f) for f in filas]
     except SQLAlchemyError:
         log.exception("Error al listar programaciones ETL")
-        raise ErrorBaseDatos()
+        raise ErrorBaseDatos(_ERROR_BD)
 
 
 def obtener_programacion(id_programacion: int) -> dict:
     try:
-        with obtener_engine().begin() as con:
-            _asegurar_tabla(con)
+        with obtener_engine().connect() as con:
             fila = con.execute(
                 text("SELECT * FROM Control.Programacion_ETL WHERE ID_Programacion = :id"),
                 {"id": id_programacion},
@@ -132,7 +109,7 @@ def obtener_programacion(id_programacion: int) -> dict:
         raise
     except SQLAlchemyError:
         log.exception("Error al obtener programación ETL", extra={"id": id_programacion})
-        raise ErrorBaseDatos()
+        raise ErrorBaseDatos(_ERROR_BD)
 
 
 def crear_programacion(datos: dict, usuario: str) -> dict:
@@ -141,10 +118,11 @@ def crear_programacion(datos: dict, usuario: str) -> dict:
         str(datos.get("tipo_frecuencia", "DIARIO")),
         datos.get("hora_ejecucion"),
         datos.get("intervalo_horas"),
+        datos.get("zona_horaria"),
+        datos.get("dias_semana"),
     )
     try:
         with obtener_engine().begin() as con:
-            _asegurar_tabla(con)
             fila = con.execute(
                 text("""
                     INSERT INTO Control.Programacion_ETL (
@@ -187,7 +165,7 @@ def crear_programacion(datos: dict, usuario: str) -> dict:
         return _fila_a_dict(fila)
     except SQLAlchemyError:
         log.exception("Error al crear programación ETL")
-        raise ErrorBaseDatos()
+        raise ErrorBaseDatos(_ERROR_BD)
 
 
 def actualizar_programacion(id_programacion: int, patch: dict, usuario: str) -> dict:
@@ -198,6 +176,8 @@ def actualizar_programacion(id_programacion: int, patch: dict, usuario: str) -> 
         str(merged["tipo_frecuencia"]),
         merged.get("hora_ejecucion"),
         merged.get("intervalo_horas"),
+        merged.get("zona_horaria"),
+        merged.get("dias_semana"),
     )
     try:
         with obtener_engine().begin() as con:
@@ -245,13 +225,12 @@ def actualizar_programacion(id_programacion: int, patch: dict, usuario: str) -> 
         raise
     except SQLAlchemyError:
         log.exception("Error al actualizar programación ETL", extra={"id": id_programacion})
-        raise ErrorBaseDatos()
+        raise ErrorBaseDatos(_ERROR_BD)
 
 
 def eliminar_programacion(id_programacion: int) -> None:
     try:
         with obtener_engine().begin() as con:
-            _asegurar_tabla(con)
             rows = con.execute(
                 text("DELETE FROM Control.Programacion_ETL WHERE ID_Programacion = :id"),
                 {"id": id_programacion},
@@ -262,21 +241,60 @@ def eliminar_programacion(id_programacion: int) -> None:
         raise
     except SQLAlchemyError:
         log.exception("Error al eliminar programación ETL", extra={"id": id_programacion})
-        raise ErrorBaseDatos()
+        raise ErrorBaseDatos(_ERROR_BD)
 
 
-def marcar_disparo(id_programacion: int, id_corrida: str, estado: str = "PENDIENTE") -> None:
+def listar_vencidas() -> list[dict]:
+    """Retorna programaciones activas cuya Proxima_Ejecucion_UTC ya venció."""
+    try:
+        with obtener_engine().connect() as con:
+            if con.execute(text("SELECT OBJECT_ID('Control.Programacion_ETL', 'U')")).scalar() is None:
+                return []
+            filas = con.execute(
+                text("""
+                    SELECT * FROM Control.Programacion_ETL
+                    WHERE Activo = 1
+                      AND Proxima_Ejecucion_UTC IS NOT NULL
+                      AND Proxima_Ejecucion_UTC <= SYSUTCDATETIME()
+                    ORDER BY Proxima_Ejecucion_UTC ASC
+                """)
+            ).fetchall()
+        return [_fila_a_dict(f) for f in filas]
+    except SQLAlchemyError:
+        log.warning("No se pudo consultar programaciones ETL vencidas")
+        return []
+
+
+def marcar_disparo(
+    id_programacion: int,
+    id_corrida: str,
+    estado: str = "PENDIENTE",
+    proxima_utc: datetime | None = None,
+) -> None:
     try:
         with obtener_engine().begin() as con:
-            con.execute(
-                text("""
-                    UPDATE Control.Programacion_ETL
-                    SET Ultima_Ejecucion_UTC = SYSUTCDATETIME(),
-                        Ultima_Corrida_ID = :cid,
-                        Ultimo_Estado = :est
-                    WHERE ID_Programacion = :id
-                """),
-                {"id": id_programacion, "cid": id_corrida, "est": estado},
-            )
+            if proxima_utc is not None:
+                con.execute(
+                    text("""
+                        UPDATE Control.Programacion_ETL
+                        SET Ultima_Ejecucion_UTC = SYSUTCDATETIME(),
+                            Ultima_Corrida_ID = :cid,
+                            Ultimo_Estado = :est,
+                            Proxima_Ejecucion_UTC = :prox
+                        WHERE ID_Programacion = :id
+                    """),
+                    {"id": id_programacion, "cid": id_corrida, "est": estado, "prox": proxima_utc},
+                )
+            else:
+                con.execute(
+                    text("""
+                        UPDATE Control.Programacion_ETL
+                        SET Ultima_Ejecucion_UTC = SYSUTCDATETIME(),
+                            Ultima_Corrida_ID = :cid,
+                            Ultimo_Estado = :est
+                        WHERE ID_Programacion = :id
+                    """),
+                    {"id": id_programacion, "cid": id_corrida, "est": estado},
+                )
     except SQLAlchemyError:
         log.warning("No se pudo actualizar último disparo de programación", extra={"id": id_programacion})

@@ -11,17 +11,28 @@ from functools import lru_cache
 from pathlib import Path
 
 
-_RUTA_ETL_EJECUCION = Path(__file__).resolve().parents[2] / "ETL" / "utils" / "ejecucion.py"
+_RUTA_ETL = Path(__file__).resolve().parents[2] / "ETL"
+_RUTA_ETL_EJECUCION = _RUTA_ETL / "utils" / "ejecucion.py"
+
+
+def _cargar_modulo(nombre: str, ruta: Path):
+    spec = importlib.util.spec_from_file_location(nombre, ruta)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"No se pudo cargar el módulo ETL desde {ruta}")
+    modulo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(modulo)
+    return modulo
 
 
 @lru_cache(maxsize=1)
 def _cargar_modulo_ejecucion():
-    spec = importlib.util.spec_from_file_location("acp_etl_utils_ejecucion", _RUTA_ETL_EJECUCION)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"No se pudo cargar el manifiesto ETL desde {_RUTA_ETL_EJECUCION}")
-    modulo = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(modulo)
-    return modulo
+    return _cargar_modulo("acp_etl_utils_ejecucion", _RUTA_ETL_EJECUCION)
+
+
+@lru_cache(maxsize=1)
+def cargar_rutas_bronce():
+    """ETL/bronce/rutas.py: carpetas, inferencia por nombre y marcas de procesado (solo stdlib)."""
+    return _cargar_modulo("acp_etl_bronce_rutas", _RUTA_ETL / "bronce" / "rutas.py")
 
 
 def listar_facts_disponibles() -> list[dict]:

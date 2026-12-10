@@ -423,6 +423,7 @@ async def eliminar_programacion_etl(id_programacion: int) -> dict:
 )
 async def ejecutar_programacion_etl(
     id_programacion: int,
+    request: Request,
     usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)],
 ) -> RespuestaCorridaIniciada:
     prog = await asyncio.to_thread(repo_programaciones.obtener_programacion, id_programacion)
@@ -434,9 +435,24 @@ async def ejecutar_programacion_etl(
         incluir_dependencias=prog["incluir_dependencias"],
         refrescar_gold=prog["refrescar_gold"],
         forzar_relectura_bronce=prog["forzar_relectura"],
+        max_reintentos=prog["max_reintentos"],
+        timeout_segundos=prog["timeout_seg"],
     )
     await asyncio.to_thread(
         repo_programaciones.marcar_disparo, id_programacion, datos["id_corrida"], datos.get("estado", "PENDIENTE"),
+    )
+    await registrar_accion(
+        nombre_usuario=usuario.nombre_usuario,
+        accion="LANZAR_ETL",
+        endpoint=str(request.url),
+        request_id=obtener_request_id(request),
+        ip_origen=obtener_ip_cliente(request),
+        detalle=json.dumps({
+            "id_corrida": datos["id_corrida"],
+            "id_programacion": id_programacion,
+            "modo": prog["modo_ejecucion"],
+            "facts": prog["facts"] or [],
+        }, ensure_ascii=False),
     )
     return RespuestaCorridaIniciada(
         id_corrida=datos["id_corrida"],

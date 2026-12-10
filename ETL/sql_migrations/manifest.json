@@ -86,6 +86,7 @@
     "crear_tablas_control.sql",
     "crear_tablas_seguridad.sql",
     "fase71_habilitar_rcsi.sql",
+    "fase72_programacion_etl_y_personal_activo.sql",
     "clear_all_data.sql",
     "consultas_dq_operativas.sql"
   ]

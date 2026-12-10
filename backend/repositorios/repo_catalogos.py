@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from nucleo.conexion import obtener_engine
-from nucleo.excepciones import ErrorBaseDatos
+from nucleo.excepciones import ErrorBaseDatos, ErrorValidacion
 from nucleo.logging import obtener_logger
 
 log = obtener_logger(__name__)
@@ -662,6 +662,25 @@ def cambiar_estado_campana(id_campana: int, activar: bool) -> dict:
 
 # ── Escritura Personal e Incidencias (Silver.Dim_Personal + MDM.Cuarentena) ──
 
+_SIN_ES_ACTIVO = "Falta la columna Silver.Dim_Personal.Es_Activo: aplique la migración fase72."
+
+
+def _tiene_es_activo(con) -> bool:
+    return con.execute(text("SELECT COL_LENGTH('Silver.Dim_Personal', 'Es_Activo')")).scalar() is not None
+
+
+def _set_es_activo(con, dni: str, activo: bool) -> int:
+    """Escribe Es_Activo; sin la columna solo tolera activo=True (valor implícito)."""
+    if not _tiene_es_activo(con):
+        if activo:
+            return 1
+        raise ErrorValidacion(_SIN_ES_ACTIVO)
+    return con.execute(
+        text("UPDATE Silver.Dim_Personal SET Es_Activo = :a WHERE DNI = :dni"),
+        {"a": 1 if activo else 0, "dni": dni},
+    ).rowcount
+
+
 def insertar_personal(payload: dict) -> dict:
     dni = payload["dni"].strip()
     try:
@@ -685,8 +704,9 @@ def insertar_personal(payload: dict) -> dict:
                     "planilla": payload.get("id_planilla"),
                 },
             )
+            _set_es_activo(con, dni, bool(payload.get("es_activo", True)))
         return {"dni": dni, "nombre_completo": payload["nombre_completo"].strip()}
-    except ValueError:
+    except (ValueError, ErrorValidacion):
         raise
     except SQLAlchemyError:
         log.exception("Error al insertar personal", extra={"dni": dni})
@@ -713,10 +733,12 @@ def actualizar_personal(dni: str, payload: dict) -> dict:
                     "planilla": payload.get("id_planilla"),
                 },
             ).rowcount
+            if rows:
+                _set_es_activo(con, dni.strip(), bool(payload.get("es_activo", True)))
         if rows == 0:
             raise ValueError(f"No existe operario con DNI '{dni}'.")
         return {"dni": dni.strip()}
-    except ValueError:
+    except (ValueError, ErrorValidacion):
         raise
     except SQLAlchemyError:
         log.exception("Error al actualizar personal", extra={"dni": dni})
@@ -726,18 +748,14 @@ def actualizar_personal(dni: str, payload: dict) -> dict:
 def cambiar_estado_personal(dni: str, activo: bool) -> dict:
     try:
         with obtener_engine().begin() as con:
-            con.execute(text("""
-                IF COL_LENGTH('Silver.Dim_Personal', 'Es_Activo') IS NULL
-                    ALTER TABLE Silver.Dim_Personal ADD Es_Activo BIT NOT NULL DEFAULT 1;
-            """))
-            rows = con.execute(
-                text("UPDATE Silver.Dim_Personal SET Es_Activo = :a WHERE DNI = :dni"),
-                {"a": 1 if activo else 0, "dni": dni.strip()},
-            ).rowcount
+            existe = con.execute(
+                text("SELECT TOP 1 1 FROM Silver.Dim_Personal WHERE DNI = :dni"), {"dni": dni.strip()},
+            ).fetchone()
+            rows = _set_es_activo(con, dni.strip(), activo) if existe else 0
         if rows == 0:
             raise ValueError(f"No existe operario con DNI '{dni}'.")
         return {"dni": dni.strip(), "es_activo": activo}
-    except ValueError:
+    except (ValueError, ErrorValidacion):
         raise
     except SQLAlchemyError:
         log.exception("Error al cambiar estado de personal", extra={"dni": dni})

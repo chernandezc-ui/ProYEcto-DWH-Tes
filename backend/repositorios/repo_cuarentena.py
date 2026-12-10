@@ -89,13 +89,15 @@ def _cargar_contexto_bronce(con, fila: dict) -> dict:
         except SQLAlchemyError:
             log.debug("Sin contexto Bronce para registro de cuarentena", extra={"tabla": tabla_bronce})
 
+    # Campo_Origen puede traer varias columnas separadas por coma (errores compuestos).
+    columnas = [c.strip() for c in columna.split(",") if c.strip()]
     return {
         "tipo_error": _clasificar_tipo_error(columna, motivo),
-        "columnas_afectadas": [columna] if columna else [],
+        "columnas_afectadas": columnas,
         "pares_clave_valor": _parsear_pares_valor(columna, fila.get("valor_raw")),
         "tabla_bronce_resuelta": tabla_bronce,
         "columna_pk_bronce": columna_pk,
-        "columnas_resaltadas_bronce": [columna] if columna else [],
+        "columnas_resaltadas_bronce": columnas,
         "fila_bronce": fila_bronce,
         "fila_original": None,
     }

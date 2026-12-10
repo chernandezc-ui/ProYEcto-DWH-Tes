@@ -252,3 +252,61 @@ def test_terminar_arbol_proceso_en_posix_usa_killpg(monkeypatch):
     ejecutor._terminar_arbol_proceso(fake_proc)
     assert sent_signals == [(5321, ejecutor.signal.SIGTERM)]
 
+
+
+def test_runner_reintento_usa_uuid36_y_decrementa_max_reintentos(monkeypatch):
+    from runner import runner as runner_mod
+
+    insertadas: list[dict] = []
+    encoladas: list[dict] = []
+    monkeypatch.setattr(runner_mod.r_lock, "adquirir_lock", lambda *_a, **_kw: True)
+    monkeypatch.setattr(runner_mod.r_lock, "liberar_lock", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runner_mod.r_cmd, "marcar_comando", lambda *_a, **_kw: None)
+    monkeypatch.setattr(runner_mod, "ejecutar_corrida", lambda **_kw: "ERROR")
+    monkeypatch.setattr(runner_mod.r_corrida, "obtener_corrida", lambda _id: {"intento_numero": 1, "comentario": "c"})
+    monkeypatch.setattr(runner_mod, "_dormir_interrumpible", lambda _s: True)
+    monkeypatch.setattr(runner_mod.r_corrida, "insertar_corrida", lambda **kw: insertadas.append(kw))
+    monkeypatch.setattr(runner_mod.r_cmd, "encolar_comando", lambda **kw: encoladas.append(kw))
+
+    runner_mod._procesar_comando({
+        "ID_Corrida": "11111111-2222-3333-4444-555555555555",
+        "ID_Comando": 9,
+        "Iniciado_Por": "admin",
+        "Comentario": "c",
+        "Max_Reintentos": 2,
+        "Timeout_Seg": 3600,
+    })
+
+    assert len(insertadas) == 1 and len(encoladas) == 1
+    assert len(insertadas[0]["id_corrida"]) == 36
+    assert insertadas[0]["max_reintentos"] == 1
+    assert encoladas[0]["max_reintentos"] == 1
+
+
+def test_runner_procesa_programaciones_vencidas_y_respeta_solapamiento(monkeypatch):
+    from runner import runner as runner_mod
+
+    encoladas: list[dict] = []
+    marcadas: list[tuple] = []
+    prog = {
+        "id_programacion": 5, "nombre": "Diaria", "modo_ejecucion": "completo", "facts": [],
+        "incluir_dependencias": True, "refrescar_gold": True, "forzar_relectura": False,
+        "max_reintentos": 1, "timeout_seg": 3600, "evitar_solapamiento": True,
+        "tipo_frecuencia": "DIARIO", "hora_ejecucion": "06:00", "intervalo_horas": None,
+        "zona_horaria": "America/Lima", "dias_semana": [],
+    }
+    monkeypatch.setattr(runner_mod.r_prog, "listar_vencidas", lambda: [prog])
+    monkeypatch.setattr(runner_mod.r_corrida, "insertar_corrida", lambda **_kw: None)
+    monkeypatch.setattr(runner_mod.r_cmd, "encolar_comando", lambda **kw: encoladas.append(kw))
+    monkeypatch.setattr(runner_mod.r_prog, "marcar_disparo", lambda *a, **kw: marcadas.append((a, kw)))
+
+    # Con lock activo y evitar_solapamiento=True -> no encola
+    monkeypatch.setattr(runner_mod.r_lock, "lock_activo", lambda: {"id_corrida": "otra"})
+    runner_mod._procesar_programaciones_vencidas()
+    assert not encoladas
+
+    # Sin lock -> encola y avanza Proxima_Ejecucion_UTC
+    monkeypatch.setattr(runner_mod.r_lock, "lock_activo", lambda: None)
+    runner_mod._procesar_programaciones_vencidas()
+    assert len(encoladas) == 1 and len(marcadas) == 1
+    assert marcadas[0][1]["proxima_utc"] is not None

@@ -178,3 +178,82 @@ async def test_auditoria_y_auth_admin_rbac(app_admin, monkeypatch):
         usuario.rol = "viewer"
         r_forb = await cli.post("/auth/usuarios/ana/reset-clave", json={"nueva_clave": "ClaveSegura123"})
         assert r_forb.status_code == 403
+
+
+# ── Regresiones de la revisión (hallazgos 1–6) ────────────────────────────────
+
+def test_proxima_ejecucion_respeta_zona_horaria_y_dias():
+    from datetime import datetime, timezone
+    from repositorios.repo_programaciones import _calcular_proxima_utc
+
+    ahora = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)  # martes 07:00 en Lima
+    diaria = _calcular_proxima_utc(True, "DIARIO", "06:00", None, "America/Lima", None, ahora)
+    assert diaria == datetime(2026, 12, 9, 11, 0)  # 06:00 Lima = 11:00 UTC
+    semanal = _calcular_proxima_utc(True, "SEMANAL", "06:00", None, "America/Lima", ["LUN"], ahora)
+    assert semanal == datetime(2026, 12, 14, 11, 0)  # próximo lunes
+    assert _calcular_proxima_utc(False, "DIARIO", "06:00", None) is None
+
+
+def test_contexto_cuarentena_separa_columnas_compuestas():
+    from repositorios.repo_cuarentena import _cargar_contexto_bronce
+
+    ctx = _cargar_contexto_bronce(None, {"tabla_origen": "", "columna_origen": "Modulo_Raw, Turno_Raw", "motivo": "x"})
+    assert ctx["columnas_resaltadas_bronce"] == ["Modulo_Raw", "Turno_Raw"]
+    assert ctx["columnas_afectadas"] == ["Modulo_Raw", "Turno_Raw"]
+
+
+def test_es_activo_sin_migracion_no_finge_guardar():
+    from nucleo.excepciones import ErrorValidacion
+    from repositorios.repo_catalogos import _set_es_activo
+
+    con = Mock()
+    con.execute.return_value.scalar.return_value = None  # columna ausente
+    assert _set_es_activo(con, "123", True) == 1
+    with pytest.raises(ErrorValidacion):
+        _set_es_activo(con, "123", False)
+
+
+@pytest.mark.asyncio
+async def test_excel_auto_usa_alias_etl_y_marca_procesado(app_admin, monkeypatch, tmp_path):
+    import json
+    import api.rutas_ingesta as rutas_i
+
+    app, _ = app_admin
+    monkeypatch.setattr(rutas_i, "_ETL_DATA_DIR", tmp_path)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as cli:
+        r = await cli.post(
+            "/api/v1/ingesta/excel/subir",
+            files={"archivo": ("Evaluación_Pesos_s48.xlsx", b"PK\x03\x04x", "application/octet-stream")},
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["carpeta"] == "evaluacion_pesos"
+
+        archivo = tmp_path / "entrada" / "evaluacion_pesos" / "Evaluación_Pesos_s48.xlsx"
+        st = archivo.stat()
+        archivo.with_name(f"{archivo.name}.procesado.json").write_text(
+            json.dumps({"tamano_bytes": st.st_size, "mtime_ns": st.st_mtime_ns, "estado": "PROCESADO"}), encoding="utf-8",
+        )
+        lista = (await cli.get("/api/v1/ingesta/excel/archivos?estado=entrada")).json()["archivos"]
+        assert [a["tiene_marca_procesado"] for a in lista] == [True]
+
+
+@pytest.mark.asyncio
+async def test_disparo_programacion_pasa_limites_y_audita(app_admin, monkeypatch):
+    import api.rutas_etl as rutas_e
+
+    app, _ = app_admin
+    prog = {"nombre": "Diaria", "modo_ejecucion": "completo", "facts": [], "incluir_dependencias": True,
+            "refrescar_gold": True, "forzar_relectura": False, "max_reintentos": 3, "timeout_seg": 7200}
+    iniciar = AsyncMock(return_value={"id_corrida": "c1", "iniciado_por": "admin.test", "fecha_inicio": "2026-12-10T10:00:00Z"})
+    auditar = AsyncMock()
+    monkeypatch.setattr(rutas_e.repo_programaciones, "obtener_programacion", Mock(return_value=prog))
+    monkeypatch.setattr(rutas_e.repo_programaciones, "marcar_disparo", Mock())
+    monkeypatch.setattr(rutas_e, "iniciar_corrida", iniciar)
+    monkeypatch.setattr(rutas_e, "registrar_accion", auditar)
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as cli:
+        r = await cli.post("/api/v1/etl/programaciones/7/ejecutar")
+    assert r.status_code == 200, r.text
+    assert iniciar.call_args.kwargs["max_reintentos"] == 3
+    assert iniciar.call_args.kwargs["timeout_segundos"] == 7200
+    assert auditar.call_args.kwargs["accion"] == "LANZAR_ETL"
