@@ -473,8 +473,14 @@ def _contar_filas_tabla(engine, tabla: str) -> int:
 def _limpiar_fact_destino(engine, tabla_destino: str) -> int:
     _validar_tabla(tabla_destino)
     filas_antes = _contar_filas_tabla(engine, tabla_destino)
-    with engine.begin() as conexion:
-        conexion.execute(text(f'DELETE FROM {tabla_destino}'))
+    if filas_antes == 0:
+        return 0
+    try:
+        with engine.begin() as conexion:
+            conexion.execute(text(f'TRUNCATE TABLE {tabla_destino}'))
+    except Exception:
+        with engine.begin() as conexion:
+            conexion.execute(text(f'DELETE FROM {tabla_destino}'))
     return filas_antes
 
 

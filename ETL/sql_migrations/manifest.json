@@ -88,6 +88,8 @@
     "crear_tablas_seguridad.sql",
     "fase71_habilitar_rcsi.sql",
     "fase72_programacion_etl_y_personal_activo.sql",
+    "fase74_control_runner_observabilidad_y_scheduler.sql",
+    "fase75_control_vistas_y_purga_utc.sql",
     "clear_all_data.sql",
     "consultas_dq_operativas.sql"
   ]
