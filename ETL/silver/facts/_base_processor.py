@@ -981,7 +981,8 @@ class BaseFactProcessor:
         except Exception:
             destino_vacio = False
 
-        chunk_size = int(getattr(self, 'chunk_size_insercion', 100000))
+        default_chunk = 100000 if destino_vacio else 25000
+        chunk_size = int(getattr(self, 'chunk_size_insercion', default_chunk))
         modo_txt = "INSERT directo (TABLOCK, destino vacío)" if destino_vacio else (
             "MERGE SARGable" if (tiebreaker and tiebreaker in todas_cols) else "INSERT NOT EXISTS SARGable"
         )
@@ -1047,7 +1048,7 @@ class BaseFactProcessor:
                         WHEN NOT MATCHED BY TARGET
                             THEN INSERT ({col_insert_list}) VALUES ({col_select_src})
                         OUTPUT $action INTO @acciones (accion)
-                        OPTION (RECOMPILE);
+                        OPTION (RECOMPILE, MAXDOP 1, MAX_GRANT_PERCENT = 5);
                         SELECT accion, COUNT(*) AS total FROM @acciones GROUP BY accion;
                     """)
                     filas_accion = conexion.execute(sql_merge).fetchall()
@@ -1068,6 +1069,7 @@ class BaseFactProcessor:
                         SELECT tmp.[id_origen_rastreo]
                         FROM {nombre_temp} tmp
                         INNER JOIN {self.tabla_destino} dest ON {clausula_on_tmp}
+                        OPTION (RECOMPILE, MAXDOP 1, MAX_GRANT_PERCENT = 5)
                     """)
                     duplicados = conexion.execute(sql_duplicados).fetchall()
                     ids_duplicados = {int(d[0]) for d in duplicados if d[0] is not None}
@@ -1093,7 +1095,7 @@ class BaseFactProcessor:
                             SELECT 1 FROM {self.tabla_destino} dest
                             WHERE {clausula_on_tmp}
                         )
-                        OPTION (RECOMPILE)
+                        OPTION (RECOMPILE, MAXDOP 1, MAX_GRANT_PERCENT = 5)
                     """)
                     resultado = conexion.execute(sql_insert)
                     self.resumen['insertados'] += resultado.rowcount
