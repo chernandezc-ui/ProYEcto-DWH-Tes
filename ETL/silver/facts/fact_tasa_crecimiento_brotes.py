@@ -191,9 +191,9 @@ class ProcesadorTasaCrecimientoBrotes(BaseFactProcessor):
             id_condicion = resolver_id_condicion(condicion, self.engine)
 
             id_geo = r['ID_Geografia']
+            fecha_evento = r['Fecha_Evento_dt']
             if id_geo is not None and id_cama is not None:
                 clave_par = (int(id_geo), int(id_cama))
-                fecha_evento = r['Fecha_Evento_dt']
                 fecha_actual = fecha_evento.date() if hasattr(fecha_evento, 'date') else fecha_evento
                 fecha_existente = self._pares_geo_cama.get(clave_par)
                 if fecha_existente is None or fecha_actual < fecha_existente:

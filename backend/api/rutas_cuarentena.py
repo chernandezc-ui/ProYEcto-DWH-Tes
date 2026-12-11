@@ -77,7 +77,7 @@ async def resumen() -> RespuestaResumenCuarentena:
 )
 async def listar(
     pagina:           int = Query(default=1,  ge=1,        description="Número de página."),
-    tamano:           int = Query(default=20, ge=1, le=10000, description="Registros por página."),
+    tamano:           int = Query(default=20, ge=1, le=500, description="Registros por página (máx 500; máx 100 si incluir_contexto=true)."),
     tabla_filtro:     str | None = Query(default=None,      description="Filtrar por tabla Bronce."),
     estado_filtro:    str | None = Query(default="PENDIENTE", description="Filtro de estado, ej. PENDIENTE, RESUELTO, o vacío para todos."),
     id_registro:      str | None = Query(default=None,      description="ID exacto de MDM.Cuarentena."),
@@ -85,6 +85,8 @@ async def listar(
     columna:          str | None = Query(default=None, max_length=100, description="Filtro exacto por columna origen."),
     incluir_contexto: bool = Query(default=False,           description="Adjunta fila real de Bronce."),
 ) -> RespuestaPaginada:
+    if incluir_contexto and tamano > 100:
+        tamano = 100
     # Si manda "all" o vacío, buscamos todos
     estado_f = None if not estado_filtro or estado_filtro.lower() == "all" else estado_filtro.upper()
     resultado = await listar_cuarentena(

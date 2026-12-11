@@ -547,26 +547,42 @@ class BaseFactProcessor:
         if not clave_cols:
             return df
 
+        # Normalización case-insensitive de columnas texto en la clave para alinear con CI_AS de SQL Server
+        cols_ci_aux = []
+        clave_cols_ci = []
+        df_work = df
+        for c in clave_cols:
+            if pd.api.types.is_string_dtype(df[c]) or df[c].dtype == object:
+                aux = f'__ci_key_{c}'
+                cols_ci_aux.append(aux)
+                clave_cols_ci.append(aux)
+            else:
+                clave_cols_ci.append(c)
+        if cols_ci_aux:
+            df_work = df.copy()
+            for c, aux in zip([c for c in clave_cols if f'__ci_key_{c}' in cols_ci_aux], cols_ci_aux):
+                df_work[aux] = df_work[c].map(lambda v: v.strip().casefold() if isinstance(v, str) else v)
+
         tiebreaker = getattr(self, 'columna_tiebreaker_timestamp', None)
-        if tiebreaker and tiebreaker in df.columns:
-            ts_sort = pd.to_datetime(df[tiebreaker], errors='coerce')
+        if tiebreaker and tiebreaker in df_work.columns:
+            ts_sort = pd.to_datetime(df_work[tiebreaker], errors='coerce')
             if getattr(ts_sort.dt, 'tz', None) is not None:
                 ts_sort = ts_sort.dt.tz_localize(None)
             ts_sort = ts_sort.fillna(pd.Timestamp('1900-01-01'))
 
-            if 'id_origen_rastreo' in df.columns:
-                id_sort = pd.to_numeric(df['id_origen_rastreo'], errors='coerce').fillna(-1).astype('int64')
+            if 'id_origen_rastreo' in df_work.columns:
+                id_sort = pd.to_numeric(df_work['id_origen_rastreo'], errors='coerce').fillna(-1).astype('int64')
             else:
-                id_sort = pd.Series(-1, index=df.index, dtype='int64')
+                id_sort = pd.Series(-1, index=df_work.index, dtype='int64')
 
-            df_ordenado = df.assign(_ts_sort_p3=ts_sort, _id_sort_p3=id_sort)
+            df_ordenado = df_work.assign(_ts_sort_p3=ts_sort, _id_sort_p3=id_sort)
             df_ordenado = df_ordenado.sort_values(
                 by=['_ts_sort_p3', '_id_sort_p3'],
                 ascending=[False, False],
                 kind='mergesort',
             )
-            df_limpio = df_ordenado.drop_duplicates(subset=clave_cols, keep='first')
-            df_limpio = df_limpio.drop(columns=['_ts_sort_p3', '_id_sort_p3']).reset_index(drop=True)
+            df_limpio = df_ordenado.drop_duplicates(subset=clave_cols_ci, keep='first')
+            df_limpio = df_limpio.drop(columns=['_ts_sort_p3', '_id_sort_p3', *cols_ci_aux]).reset_index(drop=True)
 
             resueltos = len(df) - len(df_limpio)
             if resueltos > 0:
@@ -579,7 +595,7 @@ class BaseFactProcessor:
                 )
             return df_limpio
 
-        dup_mask = df.duplicated(subset=clave_cols, keep='first')
+        dup_mask = df_work.duplicated(subset=clave_cols_ci, keep='first')
         if dup_mask.any():
             df_dups = df.loc[dup_mask]
             ids_dup_set = set()
@@ -713,6 +729,7 @@ class BaseFactProcessor:
 
         # Comportamiento original sin tiebreaker
         vistos = set()
+        ids_dup_lista = set()
         lista_limpia = []
 
         for row in lista_dicts:
@@ -732,11 +749,13 @@ class BaseFactProcessor:
                         fila=row,
                         es_duplicado_interno=True,
                     )
-                    if id_origen in self.ids_procesados:
-                        self.ids_procesados.remove(id_origen)
+                    ids_dup_lista.add(id_origen)
             else:
                 vistos.add(clave)
                 lista_limpia.append(row)
+
+        if ids_dup_lista and self.ids_procesados:
+            self.ids_procesados = [i for i in self.ids_procesados if i not in ids_dup_lista]
 
         return lista_limpia
 
@@ -1011,7 +1030,9 @@ class BaseFactProcessor:
                     res_bulk = conexion.execute(sql_bulk)
                     self.resumen['insertados'] += max(0, res_bulk.rowcount if res_bulk.rowcount and res_bulk.rowcount > 0 else n_chunk)
                 elif tiebreaker and tiebreaker in todas_cols:
-                    # 6-TB. MERGE SARGable "último timestamp gana" con conteo agregado en SQL (máx 2 filas por red)
+                    # 6-TB. MERGE SARGable "último timestamp gana" comparando contra la misma columna
+                    # de timestamp de origen en destino (si existe físicamente) para no mezclar con Fecha_Sistema.
+                    col_dest_tb = tiebreaker if tiebreaker in columnas_reales else 'Fecha_Sistema'
                     col_update = ", ".join(
                         [f"dest.[{c}] = src.[{c}]" for c in columnas_dest if c not in columnas_fisicas_key]
                     )
@@ -1021,7 +1042,7 @@ class BaseFactProcessor:
                         MERGE {self.tabla_destino} AS dest
                         USING {nombre_temp} AS src
                         ON ({clausula_on_src})
-                        WHEN MATCHED AND ISNULL(src.[{tiebreaker}], '19000101') > ISNULL(dest.[Fecha_Sistema], '19000101')
+                        WHEN MATCHED AND ISNULL(src.[{tiebreaker}], '19000101') > ISNULL(dest.[{col_dest_tb}], '19000101')
                             THEN UPDATE SET {col_update}
                         WHEN NOT MATCHED BY TARGET
                             THEN INSERT ({col_insert_list}) VALUES ({col_select_src})
@@ -1051,16 +1072,17 @@ class BaseFactProcessor:
                     duplicados = conexion.execute(sql_duplicados).fetchall()
                     ids_duplicados = {int(d[0]) for d in duplicados if d[0] is not None}
 
-                    for id_dup in ids_duplicados:
+                    if ids_duplicados:
                         if 'rechazados_ids' not in self.resumen:
                             self.resumen['rechazados_ids'] = []
-                        self.resumen['rechazados_ids'].append({
-                            'id': id_dup,
-                            'es_duplicado_externo': True
-                        })
-                        if id_dup in self.ids_procesados:
-                            self.ids_procesados.remove(id_dup)
-                        self.ids_rechazados.append(id_dup)
+                        for id_dup in ids_duplicados:
+                            self.resumen['rechazados_ids'].append({
+                                'id': id_dup,
+                                'es_duplicado_externo': True
+                            })
+                            self.ids_rechazados.append(id_dup)
+                        if self.ids_procesados:
+                            self.ids_procesados = [i for i in self.ids_procesados if i not in ids_duplicados]
 
                     # 6-orig. INSERT solo los nuevos via WHERE NOT EXISTS SARGable
                     sql_insert = text(f"""
@@ -1279,15 +1301,25 @@ class BaseFactProcessor:
             return df_valid
 
         # --- 3. RESOLVER PERSONAL ---
-        if col_dni:
+        if col_dni and col_dni in df_valid.columns:
+            from utils.dni import procesar_dni
+            from utils.texto import normalizar_espacio
+            from mdm.lookup import obtener_id_personal
+
             raw_dnis = df_valid[col_dni].dropna().unique()
             mapeo_dnis = {}
             for rd in raw_dnis:
-                from utils.dni import procesar_dni
-                from mdm.lookup import obtener_id_personal
-                dni, _ = procesar_dni(rd)
-                id_pers = obtener_id_personal(dni, self.engine)
-                mapeo_dnis[rd] = id_pers
+                rd_txt = normalizar_espacio(str(rd))
+                if not rd_txt:
+                    mapeo_dnis[rd] = -1
+                    continue
+                # Si contiene letras, es nombre de evaluador: conservar espacios para match en Dim_Personal.Nombre_Completo
+                if any(ch.isalpha() for ch in rd_txt):
+                    clave_pers = rd_txt
+                else:
+                    dni, _ = procesar_dni(rd_txt)
+                    clave_pers = dni
+                mapeo_dnis[rd] = obtener_id_personal(clave_pers, self.engine)
             df_valid['ID_Personal'] = df_valid[col_dni].map(lambda x: mapeo_dnis.get(x, -1))
         else:
             df_valid['ID_Personal'] = -1

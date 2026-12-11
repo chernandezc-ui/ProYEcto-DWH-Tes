@@ -354,7 +354,6 @@ _ALIAS_COLUMNAS: dict[str, str] = {
     'Fecha_Movil':                'Fecha',
     'Nro_Valvula':                'Valvula',
     'Estado_Fenolog':             'Estado_Planta',
-    'Tipo_de_Evaluacion':         'Evaluacion',
     'N_Cama':                     'Cama',
     # Tareos
     'DNIRESPONSABLE':             'DNIResponsable',
@@ -523,9 +522,11 @@ def _normalizar_nombre_columna_base(columna) -> str:
     texto = unicodedata.normalize('NFKD', texto)
     texto = ''.join(ch for ch in texto if not unicodedata.combining(ch))
     texto = texto.replace('°', '').replace('º', '').replace('#', 'N')
+    # Solo normalizar sufijos duplicados de pandas tipo ".1" -> "1" antes de colapsar separadores,
+    # preservando "_1" / "_2" en nombres reales como "Bayas_fase_1" o "Brotes_Generales_1".
+    texto = re.sub(r'\.(\d+)$', r'\1', texto)
     texto = re.sub(r'[^0-9A-Za-z]+', '_', texto)
     texto = re.sub(r'_+', '_', texto).strip('_')
-    texto = re.sub(r'_(\d+)$', r'\1', texto)
     return texto
 
 
@@ -901,8 +902,8 @@ def _proyectar_dataframe_conteo_bronce(ruta_archivo: Path) -> pd.DataFrame:
         'Fecha_Registro_Raw': _serie_o_nulos(df, 'Fecha_Registro_Raw'),
         'Fecha_Subida_Raw': _serie_o_nulos(df, 'Fecha_Subida_Raw'),
         'DNI_Raw': _serie_o_nulos(df, 'DNI_Raw'),
-        'Nombres_Raw': _serie_o_nulos(df, 'Nombres_Raw'),
-        'Evaluador_Raw': _serie_o_nulos(df, 'Nombres_Raw'),
+        'Nombres_Raw': _serie_o_nulos(df, 'Nombres_Raw').combine_first(_serie_o_nulos(df, 'Evaluador_Raw')),
+        'Evaluador_Raw': _serie_o_nulos(df, 'Evaluador_Raw').combine_first(_serie_o_nulos(df, 'Nombres_Raw')),
         'Fundo_Raw': _serie_o_nulos(df, 'Fundo_Raw'),
         'Sector_Raw': _serie_o_nulos(df, 'Sector_Raw'),
         'Modulo_Raw': _serie_o_nulos(df, 'Modulo_Raw'),
@@ -910,7 +911,7 @@ def _proyectar_dataframe_conteo_bronce(ruta_archivo: Path) -> pd.DataFrame:
         'Valvula_Raw': _serie_o_nulos(df, 'Valvula_Raw'),
         'Variedad_Raw': _serie_o_nulos(df, 'Variedad_Raw'),
         'Punto_Raw': _serie_o_nulos(df, 'Punto_Raw'),
-        'Tipo_Evaluacion_Raw': _serie_o_nulos(df, 'Evaluacion_Raw'),
+        'Tipo_Evaluacion_Raw': _serie_o_nulos(df, 'Tipo_Evaluacion_Raw').combine_first(_serie_o_nulos(df, 'Evaluacion_Raw')),
         'BotonesFlorales_Raw': _serie_o_nulos(df, 'BotonesFlorales_Raw'),
         'Flores_Raw': _serie_o_nulos(df, 'Flores_Raw'),
         'BayasPequenas_Raw': _serie_o_nulos(df, 'BayasPequenas_Raw'),
@@ -949,12 +950,12 @@ def _proyectar_dataframe_peladas_bronce(ruta_archivo: Path) -> pd.DataFrame:
         'Fecha_Raw': _serie_o_nulos(df, 'Fecha_Raw'),
         'Fundo_Raw': _serie_o_nulos(df, 'Fundo_Raw'),
         'DNI_Raw': _serie_o_nulos(df, 'DNI_Raw'),
-        'Nombres_Raw': _serie_o_nulos(df, 'Nombres_Raw'),
-        'Evaluador_Raw': _serie_o_nulos(df, 'Nombres_Raw'),
+        'Nombres_Raw': _serie_o_nulos(df, 'Nombres_Raw').combine_first(_serie_o_nulos(df, 'Evaluador_Raw')),
+        'Evaluador_Raw': _serie_o_nulos(df, 'Evaluador_Raw').combine_first(_serie_o_nulos(df, 'Nombres_Raw')),
         'Modulo_Raw': _serie_o_nulos(df, 'Modulo_Raw'),
         'Turno_Raw': _serie_o_nulos(df, 'Turno_Raw'),
         'Valvula_Raw': _serie_o_nulos(df, 'Valvula_Raw'),
-        'Tipo_Evaluacion_Raw': _serie_o_nulos(df, 'Tipo_Evaluacion_Raw'),
+        'Tipo_Evaluacion_Raw': _serie_o_nulos(df, 'Tipo_Evaluacion_Raw').combine_first(_serie_o_nulos(df, 'Evaluacion_Raw')),
         'Punto_Raw': _serie_o_nulos(df, 'Punto_Raw'),
         'Variedad_Raw': _serie_o_nulos(df, 'Variedad_Raw'),
         'Muestras_Raw': _serie_o_nulos(df, 'Muestras_Raw'),
@@ -1494,6 +1495,8 @@ def _alinear_dataframe_a_tabla(
         df['Variedad_Raw'] = df['Descripcion_Raw']
     if 'Tipo_Evaluacion_Raw' in columnas_tabla and 'Tipo_Evaluacion_Raw' not in df.columns and 'Evaluacion_Raw' in df.columns:
         df['Tipo_Evaluacion_Raw'] = df['Evaluacion_Raw']
+    if 'Evaluacion_Raw' in columnas_tabla and 'Evaluacion_Raw' not in df.columns and 'Tipo_Evaluacion_Raw' in df.columns:
+        df['Evaluacion_Raw'] = df['Tipo_Evaluacion_Raw']
     if 'TallosPlanta_Raw' in columnas_tabla and 'TallosPlanta_Raw' not in df.columns and 'Tallos_Planta_Raw' in df.columns:
         df['TallosPlanta_Raw'] = df['Tallos_Planta_Raw']
     if 'LongitudTallo_Raw' in columnas_tabla and 'LongitudTallo_Raw' not in df.columns and 'Longitud_de_Tallo_Raw' in df.columns:

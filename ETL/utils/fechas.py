@@ -129,20 +129,48 @@ def parsear_serie_fechas(serie: 'pd.Series') -> 'pd.Series':
 
     mascara_restante = resultado.isna() & serie.notna()
     if mascara_restante.any():
-        resultado.loc[mascara_restante] = pd.to_datetime(
-            serie[mascara_restante],
-            errors='coerce',
-            dayfirst=True
-        )
-    # Rellenar los NaT con intento de número de serie Excel
+        serie_rest = serie_texto[mascara_restante].str.strip()
+        # Quitar sufijo UTC 'Z' u offset ISO explícito antes de parsear en bloque naive
+        serie_rest_limpia = serie_rest.str.replace(r'(?:[Zz]|[+-]\d{2}:?\d{2})$', '', regex=True)
+        try:
+            parsed = pd.to_datetime(
+                serie_rest_limpia,
+                errors='coerce',
+                dayfirst=True,
+                format='mixed',
+            )
+        except TypeError:
+            parsed = pd.to_datetime(
+                serie_rest_limpia,
+                errors='coerce',
+                dayfirst=True,
+            )
+        if getattr(parsed.dt, 'tz', None) is not None:
+            parsed = parsed.dt.tz_localize(None)
+        # Asegurar compatibilidad con datetime64[ns] (fechas fuera de rango como año 0001 -> NaT)
+        try:
+            parsed_ns = parsed.astype('datetime64[ns]')
+        except Exception:
+            parsed_ns = pd.Series(
+                [
+                    pd.Timestamp(v) if (pd.notna(v) and 1900 <= getattr(v, 'year', 0) <= 2200) else pd.NaT
+                    for v in parsed
+                ],
+                index=parsed.index,
+                dtype='datetime64[ns]',
+            )
+        resultado.loc[mascara_restante] = parsed_ns
+    # Rellenar los NaT con intento de número de serie Excel (conservando fracción horaria)
     mascara_nat = resultado.isna() & serie.notna()
     if mascara_nat.any():
+        import math
+
         def _desde_serial(v):
             try:
-                serial = int(float(str(v).strip()))
-                if 30000 < serial < 60000:
+                serial = float(str(v).strip())
+                if math.isfinite(serial) and 30000.0 <= serial <= 60000.0:
                     return _EXCEL_BASE_DATE + timedelta(days=serial)
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, OverflowError):
                 pass
             return None
         resultado_serial = pd.to_datetime(
@@ -179,31 +207,36 @@ def parsear_fecha(valor: str | None) -> Optional[datetime]:
         except ValueError:
             continue
 
-    # Excel a veces entrega float (número de serie de fecha)
+    # Excel a veces entrega float (número de serie de fecha) dentro de rango operativo [30000, 60000]
     try:
+        import math
         numero = float(valor)
-        # Número de serie de Excel → fecha. Conservamos la parte decimal para la hora.
-        from datetime import timedelta
-        base = datetime(1899, 12, 30)
-        return base + timedelta(days=numero)
-    except (ValueError, TypeError):
+        if math.isfinite(numero) and 30000.0 <= numero <= 60000.0:
+            # Número de serie de Excel → fecha. Conservamos la parte decimal para la hora.
+            return _EXCEL_BASE_DATE + timedelta(days=numero)
+        return None
+    except (ValueError, TypeError, OverflowError):
         pass
 
     # Fallback conservador solo para formatos no contemplados.
     try:
         import pandas as _pd
+        valor_sin_tz = re.sub(r'(?:[Zz]|[+-]\d{2}:?\d{2})$', '', valor).strip()
         es_anio_primero = bool(
-            re.match(r'^\d{4}[-/]', valor)
-            or re.match(r'^\d{8}(?:\s|$)', valor)
+            re.match(r'^\d{4}[-/]', valor_sin_tz)
+            or re.match(r'^\d{8}(?:\s|$)', valor_sin_tz)
         )
         resultado = _pd.to_datetime(
-            valor,
+            valor_sin_tz,
             dayfirst=not es_anio_primero,
             yearfirst=es_anio_primero,
             errors='coerce',
         )
         if resultado is not _pd.NaT:
-            return resultado.to_pydatetime()
+            dt = resultado.to_pydatetime()
+            if getattr(dt, 'tzinfo', None) is not None:
+                dt = dt.replace(tzinfo=None)
+            return dt
     except Exception:
         pass
 
@@ -232,10 +265,10 @@ def _parsear_fecha_corta_ambigua(valor: str) -> Optional[datetime]:
     else:
         sufijos = ['']
 
-    if primero >= 20 and tercero <= 31:
+    # En campo latinoamericano las fechas cortas son DD/MM/YY.
+    # Solo priorizar YY/MM/DD cuando el primer componente supera 31 (no puede ser dia).
+    if primero > 31:
         bases = [base_anio_primero, base_dia_primero]
-    elif tercero >= 20 and primero <= 31:
-        bases = [base_dia_primero, base_anio_primero]
     else:
         bases = [base_dia_primero, base_anio_primero]
 

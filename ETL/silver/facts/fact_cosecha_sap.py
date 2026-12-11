@@ -125,6 +125,13 @@ class ProcesadorCosechaReporte(BaseFactProcessor):
 
             kg_neto = _a_decimal(r.get('KgNeto_Raw'))
             if kg_neto is None:
+                self.registrar_rechazo(
+                    id_origen,
+                    columna='KgNeto_Raw',
+                    valor=r.get('KgNeto_Raw'),
+                    motivo='Peso neto (KgNeto_Raw) vacio o invalido en Reporte_Cosecha',
+                    fila=r,
+                )
                 continue
 
             self.ids_procesados.append(id_origen)
@@ -171,6 +178,13 @@ class ProcesadorCosechaSAP(BaseFactProcessor):
 
             kg_neto = _a_decimal(r.get('Peso_Neto_Raw'))
             if kg_neto is None:
+                self.registrar_rechazo(
+                    id_origen,
+                    columna='Peso_Neto_Raw',
+                    valor=r.get('Peso_Neto_Raw'),
+                    motivo='Peso neto (Peso_Neto_Raw) vacio o invalido en Data_SAP',
+                    fila=r,
+                )
                 continue
 
             self.ids_procesados.append(id_origen)
@@ -220,21 +234,38 @@ def cargar_fact_cosecha_sap(engine: Engine) -> dict:
             proc_sap.resumen['cuarentena'].extend(cuar_sap)
 
         # Construir payloads y cargar cada fuente con su procesador
+        res_cosecha = None
+        res_sap = None
         if not df_cosecha.empty:
             payload_cosecha = proc_cosecha._construir_payload(df_cosecha)
             proc_cosecha._ejecutar_insercion_masiva_segura(contexto, payload_cosecha, '#Temp_CosechaReporte')
-            proc_cosecha.finalizar_proceso(contexto)
+            res_cosecha = proc_cosecha.finalizar_proceso(contexto)
 
         if not df_sap.empty:
             payload_sap = proc_sap._construir_payload(df_sap)
             proc_sap._ejecutar_insercion_masiva_segura(contexto, payload_sap, '#Temp_CosechaSAP')
-            proc_sap.finalizar_proceso(contexto)
+            res_sap = proc_sap.finalizar_proceso(contexto)
 
-    # Consolidar resumen de ambas fuentes
+    # Consolidar resumen y propagar el nivel más severo del Circuit Breaker
+    orden_breaker = {'OK': 0, 'WARNING': 1, 'ERROR': 2, 'CRITICO': 3}
+    nivel_final = 'OK'
+    mensajes_breaker = []
+    for res_parcial in (res_cosecha, res_sap):
+        if not res_parcial:
+            continue
+        nv = str(res_parcial.get('breaker_nivel', 'OK')).upper()
+        if orden_breaker.get(nv, 0) > orden_breaker.get(nivel_final, 0):
+            nivel_final = nv
+        msg = res_parcial.get('breaker_mensaje')
+        if msg:
+            mensajes_breaker.append(str(msg))
+
     resumen_total = {
-        'leidos':      proc_cosecha.resumen['leidos'] + proc_sap.resumen['leidos'],
-        'insertados':  proc_cosecha.resumen['insertados'] + proc_sap.resumen['insertados'],
-        'rechazados':  proc_cosecha.resumen['rechazados'] + proc_sap.resumen['rechazados'],
-        'cuarentena':  proc_cosecha.resumen['cuarentena'] + proc_sap.resumen['cuarentena'],
+        'leidos':          proc_cosecha.resumen['leidos'] + proc_sap.resumen['leidos'],
+        'insertados':      proc_cosecha.resumen['insertados'] + proc_sap.resumen['insertados'],
+        'rechazados':      proc_cosecha.resumen['rechazados'] + proc_sap.resumen['rechazados'],
+        'cuarentena':      proc_cosecha.resumen['cuarentena'] + proc_sap.resumen['cuarentena'],
+        'breaker_nivel':   nivel_final,
+        'breaker_mensaje': ' | '.join(mensajes_breaker) if mensajes_breaker else '',
     }
     return _finalizar_resumen_fact(resumen_total)

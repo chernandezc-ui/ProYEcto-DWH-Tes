@@ -215,7 +215,16 @@ class ProcesadorConteoFenologico(BaseFactProcessor):
         if df_compat.empty:
             return pd.DataFrame()
 
-        # 2. Resolver dimensiones en batch
+        # 2. Resolver dimensiones en batch (priorizar DNI_Raw si viene poblado, fallback a Evaluador_Raw / Nombres_Raw)
+        df_compat = df_compat.copy()
+        s_dni = df_compat['DNI_Raw'] if 'DNI_Raw' in df_compat.columns else pd.Series([None] * len(df_compat), index=df_compat.index)
+        s_eval = df_compat['Evaluador_Raw'] if 'Evaluador_Raw' in df_compat.columns else pd.Series([None] * len(df_compat), index=df_compat.index)
+        s_nom = df_compat['Nombres_Raw'] if 'Nombres_Raw' in df_compat.columns else pd.Series([None] * len(df_compat), index=df_compat.index)
+        s_dni = s_dni.replace({'': None, 'None': None, 'nan': None})
+        s_eval = s_eval.replace({'': None, 'None': None, 'nan': None})
+        s_nom = s_nom.replace({'': None, 'None': None, 'nan': None})
+        df_compat['_Personal_Lookup_Temp'] = s_dni.combine_first(s_eval).combine_first(s_nom)
+
         df_resolved = self.resolver_dimensiones_batch(
             df_compat,
             col_fecha='Fecha_Raw',
@@ -224,7 +233,7 @@ class ProcesadorConteoFenologico(BaseFactProcessor):
             col_fundo='Fundo_Raw',
             col_turno='Turno_Raw',
             col_valvula='Valvula_Raw',
-            col_dni='Evaluador_Raw',
+            col_dni='_Personal_Lookup_Temp',
             col_sector='Sector_Raw',
             dominio_fecha='conteo_fenologico'
         )
@@ -449,7 +458,7 @@ def cargar_fact_conteo_fenologico(engine: Engine) -> dict:
 
     cols_raw = [
         'Fecha_Raw', 'Fundo_Raw', 'Sector_Raw', 'Modulo_Raw', 'Turno_Raw',
-        'Valvula_Raw', 'Variedad_Raw', 'Evaluador_Raw', 'Color_Cinta_Raw',
+        'Valvula_Raw', 'Variedad_Raw', 'DNI_Raw', 'Nombres_Raw', 'Evaluador_Raw', 'Color_Cinta_Raw',
         'Estado_Raw', 'Cantidad_Organos_Raw', 'Tipo_Evaluacion_Raw',
         'Valores_Raw', 'Fecha_Registro_Raw',
         'Punto_Raw', 'BotonesFlorales_Raw', 'Flores_Raw', 'BayasPequenas_Raw',

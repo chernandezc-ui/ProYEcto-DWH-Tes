@@ -61,6 +61,7 @@ async def validar_archivo(
 )
 async def descargar_tabla(
     tabla: str,
+    limite: int = Query(default=50000, ge=1, le=200000, description="Máximo de filas a exportar (evita OOM)."),
     usuario: Annotated[UsuarioActual, Depends(obtener_usuario_actual)] = None,
 ):
     # Sanitizar el nombre de la tabla para evitar SQL Injection (ej. Schema.Tabla)
@@ -74,22 +75,40 @@ async def descargar_tabla(
 
     engine = obtener_engine()
     try:
-        import polars as pl
-        query = f"SELECT * FROM {tabla}"
-        df = pl.read_database(query=query, connection=engine)
-        
-        # Convertir el DataFrame a un CSV en memoria
-        stream = io.BytesIO()
-        df.write_csv(stream)
-        stream.seek(0)
-        
+        import csv
+        from sqlalchemy import text as _sqla_text
+
+        esquema, nombre_tbl = tabla.split(".", 1) if "." in tabla else ("dbo", tabla)
+
+        def _generar_csv():
+            with engine.connect() as con:
+                res = con.execution_options(stream_results=True).execute(
+                    _sqla_text(f"SELECT TOP ({int(limite)}) * FROM [{esquema}].[{nombre_tbl}] WITH (NOLOCK)")
+                )
+                buf = io.StringIO()
+                writer = csv.writer(buf)
+                writer.writerow(list(res.keys()))
+                yield buf.getvalue().encode("utf-8")
+                buf.seek(0)
+                buf.truncate(0)
+                while True:
+                    filas = res.fetchmany(2000)
+                    if not filas:
+                        break
+                    for f in filas:
+                        writer.writerow(list(f))
+                    yield buf.getvalue().encode("utf-8")
+                    buf.seek(0)
+                    buf.truncate(0)
+
         return StreamingResponse(
-            stream,
+            _generar_csv(),
             media_type="text/csv",
             headers={
                 "Content-Disposition": f"attachment; filename={tabla}_export.csv",
-                "Access-Control-Expose-Headers": "Content-Disposition"
-            }
+                "Access-Control-Expose-Headers": "Content-Disposition",
+                "X-Export-Limit": str(limite),
+            },
         )
     except Exception as e:
         # Detalle solo a logs, no al cliente (V-07).
@@ -187,11 +206,21 @@ async def subir_archivo_excel(
     if Path(nombre).suffix.lower() not in _EXT_EXCEL_PERMITIDAS:
         raise HTTPException(status_code=400, detail="Solo se permiten archivos Excel (.xlsx o .xlsm).")
 
-    contenido = await archivo.read()
-    if not contenido:
+    # Lectura en chunks de 1 MB verificando el tope al vuelo (evita OOM DoS)
+    chunks: list[bytes] = []
+    total_leido = 0
+    while True:
+        trozo = await archivo.read(1024 * 1024)
+        if not trozo:
+            break
+        total_leido += len(trozo)
+        if total_leido > _MAX_EXCEL_BYTES:
+            raise HTTPException(status_code=413, detail="El archivo supera el límite máximo de 100 MB.")
+        chunks.append(trozo)
+
+    if total_leido == 0:
         raise HTTPException(status_code=400, detail="El archivo está vacío.")
-    if len(contenido) > _MAX_EXCEL_BYTES:
-        raise HTTPException(status_code=413, detail="El archivo supera el límite máximo de 100 MB.")
+    contenido = b"".join(chunks)
 
     carpeta_solicitada = (carpeta_destino or "").strip()
     carpeta_final: str | None = None

@@ -158,37 +158,37 @@ def reinyectar_en_bronce(registros: list[dict]) -> dict:
             for tabla_key, regs in por_tabla.items():
                 destinos = _TABLAS_BRONCE[tabla_key]
                 ids = sorted({int(r["id_registro_origen"]) for r in regs})
-                placeholders = ", ".join(f":id_{i}" for i in range(len(ids)))
-                params_ids = {f"id_{i}": v for i, v in enumerate(ids)}
                 nombres = ", ".join(d["tabla"] for d in destinos)
-
-                # 1) Estado actual de cada ID. Un origen lógico puede mapear a varias tablas físicas (clima, cosecha, poda):
-                #    el ID solo existirá en la correcta, pero se consultan todas.
+                # 1) Estado actual de cada ID en lotes de 500 (< tope 2,100 parámetros de SQL Server).
                 estados: dict[int, set[str]] = {}
-                for destino in destinos:
-                    filas = con.execute(
-                        text(f"SELECT {destino['pk']} AS id_bronce, Estado_Carga AS estado "
-                             f"FROM {destino['tabla']} WHERE {destino['pk']} IN ({placeholders})"),
-                        params_ids,
-                    ).fetchall()
-                    for f in filas:
-                        estados.setdefault(int(f._mapping["id_bronce"]), set()).add(str(f._mapping["estado"] or "").upper())
+                for start in range(0, len(ids), 500):
+                    lote_ids = ids[start:start + 500]
+                    placeholders = ", ".join(f":id_{i}" for i in range(len(lote_ids)))
+                    params_ids = {f"id_{i}": v for i, v in enumerate(lote_ids)}
+                    for destino in destinos:
+                        filas = con.execute(
+                            text(f"SELECT {destino['pk']} AS id_bronce, Estado_Carga AS estado "
+                                 f"FROM {destino['tabla']} WHERE {destino['pk']} IN ({placeholders})"),
+                            params_ids,
+                        ).fetchall()
+                        for f in filas:
+                            estados.setdefault(int(f._mapping["id_bronce"]), set()).add(str(f._mapping["estado"] or "").upper())
 
-                # 2) Devolver a CARGADO las filas RECHAZADAS.
-                for destino in destinos:
-                    resultado = con.execute(
-                        text(f"""
-                            UPDATE {destino['tabla']}
-                            SET Estado_Carga = 'CARGADO'
-                            WHERE {destino['pk']} IN ({placeholders})
-                              AND Estado_Carga = 'RECHAZADO'
-                        """),
-                        params_ids,
-                    )
-                    log.info(
-                        "Reinyección completada para tabla",
-                        extra={"tabla": destino["tabla"], "actualizados": resultado.rowcount, "candidatos": len(ids)},
-                    )
+                    # 2) Devolver a CARGADO las filas RECHAZADAS.
+                    for destino in destinos:
+                        resultado = con.execute(
+                            text(f"""
+                                UPDATE {destino['tabla']}
+                                SET Estado_Carga = 'CARGADO'
+                                WHERE {destino['pk']} IN ({placeholders})
+                                  AND Estado_Carga = 'RECHAZADO'
+                            """),
+                            params_ids,
+                        )
+                        log.info(
+                            "Reinyección completada para tabla",
+                            extra={"tabla": destino["tabla"], "actualizados": resultado.rowcount, "candidatos": len(lote_ids)},
+                        )
 
                 # 3) Clasificar cada caso y decidir cuáles se consumen.
                 a_marcar: list[int] = []
@@ -217,22 +217,24 @@ def reinyectar_en_bronce(registros: list[dict]) -> dict:
                 if n_ya:
                     detalle.append(f"ℹ️ {nombres}: {n_ya} registros ya estaban cargados o procesados; no hizo falta reactivarlos.")
 
-                # 4) Consumir los casos reinyectados para que no vuelvan a salir como candidatos.
+                # 4) Consumir los casos reinyectados en lotes de 500 (< tope 2,100 parámetros SQL Server).
                 if a_marcar:
-                    marc = ", ".join(f":c_{i}" for i in range(len(a_marcar)))
-                    params_marc = {f"c_{i}": v for i, v in enumerate(a_marcar)}
-                    params_marc["tabla_origen"] = regs[0]["tabla_origen"]
-                    r = con.execute(
-                        text(f"""
-                            UPDATE MDM.Cuarentena
-                            SET Estado = 'REINYECTADO'
-                            WHERE Estado = 'RESUELTO'
-                              AND Tabla_Origen = :tabla_origen
-                              AND ID_Cuarentena IN ({marc})
-                        """),
-                        params_marc,
-                    )
-                    marcados += int(r.rowcount or 0)
+                    for start in range(0, len(a_marcar), 500):
+                        lote_marc = a_marcar[start:start + 500]
+                        marc = ", ".join(f":c_{i}" for i in range(len(lote_marc)))
+                        params_marc = {f"c_{i}": v for i, v in enumerate(lote_marc)}
+                        params_marc["tabla_origen"] = regs[0]["tabla_origen"]
+                        r = con.execute(
+                            text(f"""
+                                UPDATE MDM.Cuarentena
+                                SET Estado = 'REINYECTADO'
+                                WHERE Estado = 'RESUELTO'
+                                  AND Tabla_Origen = :tabla_origen
+                                  AND ID_Cuarentena IN ({marc})
+                            """),
+                            params_marc,
+                        )
+                        marcados += int(r.rowcount or 0)
 
     except SQLAlchemyError:
         log.exception("Error durante reinyección en Bronce")

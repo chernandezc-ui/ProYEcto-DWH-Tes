@@ -32,7 +32,8 @@ class CacheAlpha:
 
     def _get_connection(self) -> sqlite3.Connection:
         if not hasattr(self._local, "conn") or self._local.conn is None:
-            conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+            conn = sqlite3.connect(DB_PATH, timeout=15.0, check_same_thread=False)
+            conn.execute("PRAGMA busy_timeout=15000")
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute("PRAGMA synchronous=NORMAL")
             self._local.conn = conn
@@ -88,10 +89,11 @@ class CacheAlpha:
         no necesitamos tirar la caché de ETL/catálogos/auditoría.
         Retorna la cantidad de filas borradas.
         """
+        prefijo_esc = prefijo.replace("!", "!!").replace("%", "!%").replace("_", "!_")
         with self._lock, self._get_connection() as conn:
             cursor = conn.execute(
-                "DELETE FROM cache_sistema WHERE clave LIKE ?",
-                (f"{prefijo}%",),
+                "DELETE FROM cache_sistema WHERE clave LIKE ? ESCAPE '!'",
+                (f"{prefijo_esc}%",),
             )
             return cursor.rowcount or 0
 

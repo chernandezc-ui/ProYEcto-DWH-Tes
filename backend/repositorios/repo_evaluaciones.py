@@ -590,15 +590,15 @@ def _construir_snapshot() -> dict[str, Any]:
 
 def _obtener_snapshot(refrescar: bool = False) -> dict[str, Any]:
     global _CACHE_SNAPSHOT, _CACHE_TS
-    ahora = time.monotonic()
+    # Singleflight lock: evita Cache Stampede si varios hilos/usuarios vencen TTL o refrescan a la vez
     with _LOCK:
+        ahora = time.monotonic()
         if not refrescar and _CACHE_SNAPSHOT is not None and (ahora - _CACHE_TS) < _CACHE_TTL_SEG:
             return _CACHE_SNAPSHOT
-    snap = _construir_snapshot()
-    with _LOCK:
+        snap = _construir_snapshot()
         _CACHE_SNAPSHOT = snap
         _CACHE_TS = time.monotonic()
-    return snap
+        return snap
 
 
 def obtener_resumen_evaluaciones(refrescar: bool = False) -> dict[str, Any]:
@@ -696,8 +696,9 @@ def obtener_detalle_evaluacion(
     cobertura_mod = base["cobertura_mod"]
     modulos_orden = snap["modulos_orden"]
 
+    dias_seguro = max(1, min(21, int(dias)))
     fechas_todas = sorted({c["fecha"] for c in celdas_21})
-    fechas_ventana = fechas_todas[-dias:]
+    fechas_ventana = fechas_todas[-dias_seguro:]
     fechas_set = set(fechas_ventana)
 
     celdas_filtradas = [

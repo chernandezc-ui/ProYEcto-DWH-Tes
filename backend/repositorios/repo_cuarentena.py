@@ -65,29 +65,31 @@ def _cargar_contexto_bronce(con, fila: dict) -> dict:
 
     if tabla_bronce and _TABLA_IDENT_RE.match(tabla_bronce) and id_origen is not None:
         esquema, nombre = tabla_bronce.split(".", 1)
-        try:
-            pk_row = con.execute(
-                text("""
-                    SELECT TOP 1 COLUMN_NAME
-                    FROM INFORMATION_SCHEMA.COLUMNS
-                    WHERE TABLE_SCHEMA = :s AND TABLE_NAME = :t
-                    ORDER BY ORDINAL_POSITION
-                """),
-                {"s": esquema, "t": nombre},
-            ).fetchone()
-            if pk_row:
-                columna_pk = str(pk_row[0])
-                reg = con.execute(
-                    text(f"SELECT TOP 1 * FROM [{esquema}].[{nombre}] WITH (NOLOCK) WHERE [{columna_pk}] = :id_orig"),
-                    {"id_orig": id_origen},
+        # Whitelist estricta: solo se permite consultar contexto en el esquema Bronce.
+        if esquema.lower() == "bronce":
+            try:
+                pk_row = con.execute(
+                    text("""
+                        SELECT TOP 1 COLUMN_NAME
+                        FROM INFORMATION_SCHEMA.COLUMNS
+                        WHERE TABLE_SCHEMA = :s AND TABLE_NAME = :t
+                        ORDER BY ORDINAL_POSITION
+                    """),
+                    {"s": esquema, "t": nombre},
                 ).fetchone()
-                if reg:
-                    fila_bronce = {
-                        k: (v.isoformat() if hasattr(v, "isoformat") else v)
-                        for k, v in dict(reg._mapping).items()
-                    }
-        except SQLAlchemyError:
-            log.debug("Sin contexto Bronce para registro de cuarentena", extra={"tabla": tabla_bronce})
+                if pk_row:
+                    columna_pk = str(pk_row[0])
+                    reg = con.execute(
+                        text(f"SELECT TOP 1 * FROM [Bronce].[{nombre}] WITH (NOLOCK) WHERE [{columna_pk}] = :id_orig"),
+                        {"id_orig": id_origen},
+                    ).fetchone()
+                    if reg:
+                        fila_bronce = {
+                            k: (v.isoformat() if hasattr(v, "isoformat") else v)
+                            for k, v in dict(reg._mapping).items()
+                        }
+            except SQLAlchemyError:
+                log.debug("Sin contexto Bronce para registro de cuarentena", extra={"tabla": tabla_bronce})
 
     # Campo_Origen puede traer varias columnas separadas por coma (errores compuestos).
     columnas = [c.strip() for c in columna.split(",") if c.strip()]
@@ -101,6 +103,84 @@ def _cargar_contexto_bronce(con, fila: dict) -> dict:
         "fila_bronce": fila_bronce,
         "fila_original": None,
     }
+
+
+def _cargar_contextos_bronce_batch(con, datos: list[dict]) -> None:
+    """Carga contexto Bronce en lote por tabla (elimina N+1 queries) con whitelist estricta Bronce.*."""
+    grupos: dict[str, list[dict]] = {}
+    for item in datos:
+        tabla_raw = str(item.get("tabla_origen") or "").strip()
+        tabla_bronce = tabla_raw if "." in tabla_raw else (f"Bronce.{tabla_raw}" if tabla_raw else None)
+        id_origen = item.get("id_registro_origen")
+        if tabla_bronce and _TABLA_IDENT_RE.match(tabla_bronce) and id_origen is not None:
+            esquema, nombre = tabla_bronce.split(".", 1)
+            if esquema.lower() == "bronce":
+                grupos.setdefault(nombre, []).append(item)
+
+    filas_por_tabla: dict[str, tuple[str | None, dict[int, dict]]] = {}
+    for nombre, items in grupos.items():
+        ids_unicos = sorted({int(i["id_registro_origen"]) for i in items if str(i["id_registro_origen"]).isdigit()})
+        if not ids_unicos:
+            continue
+        try:
+            pk_row = con.execute(
+                text("""
+                    SELECT TOP 1 COLUMN_NAME
+                    FROM INFORMATION_SCHEMA.COLUMNS
+                    WHERE TABLE_SCHEMA = 'Bronce' AND TABLE_NAME = :t
+                    ORDER BY ORDINAL_POSITION
+                """),
+                {"t": nombre},
+            ).fetchone()
+            if not pk_row:
+                continue
+            columna_pk = str(pk_row[0])
+            mapa_regs: dict[int, dict] = {}
+            for start in range(0, len(ids_unicos), 500):
+                lote = ids_unicos[start:start + 500]
+                ph = ", ".join(f":id_{k}" for k in range(len(lote)))
+                params = {f"id_{k}": v for k, v in enumerate(lote)}
+                regs = con.execute(
+                    text(f"SELECT * FROM [Bronce].[{nombre}] WITH (NOLOCK) WHERE [{columna_pk}] IN ({ph})"),
+                    params,
+                ).fetchall()
+                for reg in regs:
+                    d = {
+                        k: (v.isoformat() if hasattr(v, "isoformat") else v)
+                        for k, v in dict(reg._mapping).items()
+                    }
+                    pk_val = d.get(columna_pk)
+                    if pk_val is not None:
+                        mapa_regs[int(pk_val)] = d
+            filas_por_tabla[nombre] = (columna_pk, mapa_regs)
+        except SQLAlchemyError:
+            log.debug("Sin contexto Bronce batch para tabla", extra={"tabla": f"Bronce.{nombre}"})
+
+    for item in datos:
+        tabla_raw = str(item.get("tabla_origen") or "").strip()
+        columna = str(item.get("columna_origen") or "").strip()
+        motivo = item.get("motivo")
+        tabla_bronce = tabla_raw if "." in tabla_raw else (f"Bronce.{tabla_raw}" if tabla_raw else None)
+        columna_pk = None
+        fila_bronce = None
+        if tabla_bronce and "." in tabla_bronce:
+            esquema, nombre = tabla_bronce.split(".", 1)
+            if esquema.lower() == "bronce" and nombre in filas_por_tabla:
+                columna_pk, mapa_regs = filas_por_tabla[nombre]
+                id_o = item.get("id_registro_origen")
+                if id_o is not None and str(id_o).isdigit():
+                    fila_bronce = mapa_regs.get(int(id_o))
+        columnas = [c.strip() for c in columna.split(",") if c.strip()]
+        item["contexto"] = {
+            "tipo_error": _clasificar_tipo_error(columna, motivo),
+            "columnas_afectadas": columnas,
+            "pares_clave_valor": _parsear_pares_valor(columna, item.get("valor_raw")),
+            "tabla_bronce_resuelta": tabla_bronce,
+            "columna_pk_bronce": columna_pk,
+            "columnas_resaltadas_bronce": columnas,
+            "fila_bronce": fila_bronce,
+            "fila_original": None,
+        }
 
 
 def listar_pendientes(
@@ -175,9 +255,8 @@ def listar_pendientes(
             ).fetchall()
 
             datos = [dict(f._mapping) for f in filas]
-            if incluir_contexto:
-                for item in datos:
-                    item["contexto"] = _cargar_contexto_bronce(con, item)
+            if incluir_contexto and datos:
+                _cargar_contextos_bronce_batch(con, datos)
 
         return {
             "total":  total,

@@ -122,8 +122,12 @@ def validar_muestras(valor: str | None) -> tuple[int | None, dict | None]:
         return None, _error('Muestras', valor, 'Muestras nulas', 'CRITICO')
 
     try:
-        muestras = int(float(str(valor)))
-    except ValueError:
+        import math
+        val_f = float(str(valor))
+        if not math.isfinite(val_f):
+            raise ValueError("valor no finito")
+        muestras = int(val_f)
+    except (ValueError, TypeError, OverflowError):
         return None, _error('Muestras', valor,
                             'Muestras no numérico', 'CRITICO')
 
@@ -146,8 +150,12 @@ def validar_total_plantas(valor: str | None) -> tuple[int | None, dict | None]:
                             'Total plantas nulo', 'CRITICO')
 
     try:
-        plantas = int(float(str(valor)))
-    except ValueError:
+        import math
+        val_f = float(str(valor))
+        if not math.isfinite(val_f):
+            raise ValueError("valor no finito")
+        plantas = int(val_f)
+    except (ValueError, TypeError, OverflowError):
         return None, _error('Total_Plantas', valor,
                             'Total plantas no numérico', 'CRITICO')
 

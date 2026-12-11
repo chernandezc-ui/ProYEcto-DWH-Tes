@@ -190,15 +190,15 @@ def normalizar_componente_geografico(valor: str | None) -> str | None:
     if es_test_block(texto):
         return texto
 
-    coincidencias = re.findall(r'[+-]?\d+(?:\.\d+)?', texto)
+    coincidencias = re.findall(r'\d+(?:\.\d+)?', texto)
     if not coincidencias:
         return texto
     if len(coincidencias) > 1:
         return texto
 
     numero = coincidencias[0]
-    if re.fullmatch(r'[+-]?\d+\.0+', numero):
+    if re.fullmatch(r'\d+\.0+', numero):
         return str(int(float(numero)))
-    if re.fullmatch(r'[+-]?\d+', numero):
+    if re.fullmatch(r'\d+', numero):
         return str(int(numero))
     return numero

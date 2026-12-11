@@ -46,10 +46,10 @@ def _calcular_peso_ponderado(fila) -> float | None:
     if peso_directo > 0 and cant_directo > 0:
         return round(peso_directo / cant_directo, 4)
 
-    # Calcular desde columnas horizontales
+    # Calcular desde columnas horizontales (solo sumar bayas al denominador cuando tienen peso asociado)
     pares = [
         ('BayasPequenas_Raw',  'PesoBayasPequenas_Raw'),
-        ('BayasGrandes_Raw',   None),
+        ('BayasGrandes_Raw',   'PesoBayasGrandes_Raw'),
         ('BayasFase1_Raw',     'PesoBayasFase1_Raw'),
         ('BayasFase2_Raw',     'PesoBayasFase2_Raw'),
         ('Cremas_Raw',         'PesoCremas_Raw'),
@@ -62,8 +62,9 @@ def _calcular_peso_ponderado(fila) -> float | None:
     for col_cnt, col_peso in pares:
         cnt  = safe_float(fila.get(col_cnt))
         peso = safe_float(fila.get(col_peso)) if col_peso else 0.0
-        total_bayas += cnt
-        total_peso  += peso
+        if cnt > 0 and peso > 0:
+            total_bayas += cnt
+            total_peso  += peso
 
     if total_bayas > 0 and total_peso > 0:
         return round(total_peso / total_bayas, 4)
@@ -121,7 +122,7 @@ class ProcesadorEvaluacionPesos(BaseFactProcessor):
         payload = []
         pares = [
             ('BayasPequenas_Raw',  'PesoBayasPequenas_Raw'),
-            ('BayasGrandes_Raw',   None),
+            ('BayasGrandes_Raw',   'PesoBayasGrandes_Raw'),
             ('BayasFase1_Raw',     'PesoBayasFase1_Raw'),
             ('BayasFase2_Raw',     'PesoBayasFase2_Raw'),
             ('Cremas_Raw',         'PesoCremas_Raw'),

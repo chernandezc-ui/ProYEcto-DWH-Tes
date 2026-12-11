@@ -102,7 +102,24 @@ class ProcesadorTelemetriaClima(BaseFactProcessor):
         self.columnas_clave_unica = ['Sector_Climatico', 'Fecha_Hora']
 
     def _construir_payload(self, df: pd.DataFrame) -> list[dict]:
-        # 1. Resolver tiempo de forma vectorizada
+        # 1. Rechazar filas con FechaHora_Raw nula o vacia para evitar filas zombi en Bronce
+        mask_fecha_nula = (
+            df['FechaHora_Raw'].isna()
+            | df['FechaHora_Raw'].astype(str).str.strip().isin({'', 'None', 'nan', 'NULL'})
+        )
+        if mask_fecha_nula.any():
+            for _, r in df[mask_fecha_nula].iterrows():
+                self.registrar_rechazo(
+                    int(r['ID_Telemetria_Clima']),
+                    columna='FechaHora_Raw',
+                    valor=r.get('FechaHora_Raw'),
+                    motivo='FechaHora vacia o nula en clima',
+                )
+            df = df[~mask_fecha_nula].copy()
+            if df.empty:
+                return []
+
+        # 1b. Resolver tiempo de forma vectorizada
         raw_fechas = df['FechaHora_Raw'].dropna().unique()
         mapeo_fechas = {}
         for raw_f in raw_fechas:
@@ -164,11 +181,15 @@ class ProcesadorTelemetriaClima(BaseFactProcessor):
         for idx, fila in df_resolved.iterrows():
             id_origen = int(fila['ID_Telemetria_Clima'])
 
-            humedad, error_hum = normalizar_humedad(fila.get('Humedad_Externa_Raw'))
+            hum_raw = fila.get('Humedad_Externa_Raw')
+            if hum_raw is None or str(hum_raw).strip().lower() in ('', 'none', 'nan', 'null'):
+                humedad, error_hum = None, None
+            else:
+                humedad, error_hum = normalizar_humedad(hum_raw)
             if error_hum:
                 self.resumen['cuarentena'].append({
                     'columna': 'Humedad_Externa_Raw',
-                    'valor': str(fila.get('Humedad_Externa_Raw')),
+                    'valor': str(hum_raw),
                     'motivo': error_hum.get('motivo', 'Humedad invalida'),
                     'severidad': error_hum.get('severidad', 'BAJO'),
                     'id_registro_origen': id_origen,

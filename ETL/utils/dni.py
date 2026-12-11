@@ -28,6 +28,12 @@ def limpiar_dni(valor: str | None) -> str | None:
 
     valor = str(valor).strip()
 
+    # Si contiene letras es un nombre de evaluador (no un DNI numérico):
+    # conservar espacios normalizados para no romper lookups contra Dim_Personal.Nombre_Completo.
+    if any(ch.isalpha() for ch in valor):
+        limpio_nombre = re.sub(r'\s+', ' ', valor).strip()
+        return limpio_nombre or None
+
     # Quitar parte decimal si Excel convirtió a float
     if valor.endswith('.0'):
         valor = valor[:-2]

@@ -129,6 +129,11 @@ _RE_GEO_LIMPIEZA = re.compile(r'[+-]?\d+\.*0*')
 def _geo_token(valor) -> str | None:
     if valor is None:
         return None
+    try:
+        if pd.isna(valor):
+            return None
+    except (TypeError, ValueError):
+        pass
     if isinstance(valor, float) and pd.isna(valor):
         return None
 
@@ -261,28 +266,28 @@ def _obtener_id_geografia_dim_basica(fundo: str | None,
     if not fundo and not sector and modulo is None:
         return None
 
-    clave_cache = 'Silver.Dim_Geografia'
-    if clave_cache not in _cache:
-        with engine.connect() as conexion:
-            resultado = conexion.execute(text("""
-                SELECT ID_Geografia, Fundo, Sector, Modulo
-                FROM Silver.vDim_Geografia WITH (NOLOCK)
-                WHERE Es_Vigente = 1
-            """))
-            _cache[clave_cache] = pd.DataFrame(
-                resultado.fetchall(),
-                columns=['ID_Geografia', 'Fundo', 'Sector', 'Modulo']
-            )
-            
-            # O(1) Indexing
-            idx = {}
-            for _, r in _cache[clave_cache].iterrows():
-                k = (str(r['Fundo']).lower(), str(r['Sector']).lower(), str(r['Modulo']).lower())
-                idx[k] = int(r['ID_Geografia'])
-            _cache_mapas[f'{clave_cache}_idx'] = idx
-
+    clave_cache = 'Silver.vDim_Geografia::basica'
     with _cache_lock:
-        idx = _cache_mapas.get('Silver.Dim_Geografia_idx', {})
+        if clave_cache not in _cache:
+            with engine.connect() as conexion:
+                resultado = conexion.execute(text("""
+                    SELECT ID_Geografia, Fundo, Sector, Modulo
+                    FROM Silver.vDim_Geografia WITH (NOLOCK)
+                    WHERE Es_Vigente = 1
+                """))
+                _cache[clave_cache] = pd.DataFrame(
+                    resultado.fetchall(),
+                    columns=['ID_Geografia', 'Fundo', 'Sector', 'Modulo']
+                )
+
+                # O(1) Indexing
+                idx_nuevo = {}
+                for _, r in _cache[clave_cache].iterrows():
+                    k = (str(r['Fundo']).lower(), str(r['Sector']).lower(), str(r['Modulo']).lower())
+                    idx_nuevo[k] = int(r['ID_Geografia'])
+                _cache_mapas[f'{clave_cache}_idx'] = idx_nuevo
+
+        idx = _cache_mapas.get(f'{clave_cache}_idx', {})
         f_key = str(fundo).lower() if fundo else 'none'
         s_key = str(sector).lower() if sector else 'none'
         m_key = str(modulo).lower() if modulo is not None else 'none'
@@ -812,8 +817,13 @@ def resolver_geografia(fundo: str | None,
             mapa_geo[clave_busqueda] = resultado
             return resultado
 
-        # 4. Auto-Create si todos los componentes existen en catalogos
-        if id_modulo > 0 and id_fundo >= 0 and id_sector >= 0:
+        # 4. Auto-Create SOLO si todos los componentes proporcionados existen en sus catalogos
+        componentes_faltantes = (
+            (turno_token is not None and id_turno <= 0)
+            or (valvula_token is not None and id_valvula <= 0)
+            or (cama_token is not None and id_cama <= 0)
+        )
+        if id_modulo > 0 and id_fundo > 0 and id_sector >= 0 and not componentes_faltantes:
             new_id = _crear_combinacion_geografia(engine, id_fundo, id_sector, id_modulo, id_turno, id_valvula, id_cama, es_test_block)
             resultado = {
                 'id_geografia': new_id,
