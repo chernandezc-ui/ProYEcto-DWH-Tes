@@ -33,7 +33,7 @@ _CACHE_COLUMNAS_BRONCE: dict[str, set[str]] = {}
 
 _FIRMAS_LAYOUT_CRITICO: dict[str, dict[str, Any]] = {
     'Bronce.Floracion': {
-        'ruta_canonica': 'evaluacion_vegetativa',
+        'ruta_canonica': 'floracion',
         'columnas_obligatorias': {
             'Fecha_Raw',
             'DNI_Raw',
@@ -41,7 +41,6 @@ _FIRMAS_LAYOUT_CRITICO: dict[str, dict[str, Any]] = {
             'Turno_Raw',
             'Valvula_Raw',
             'Cama_Raw',
-            'Descripcion_Raw',
             'Evaluacion_Raw',
             'N_Plantas_Evaluadas_Raw',
             'N_Plantas_en_Floracion_Raw',
@@ -291,6 +290,8 @@ _ALIAS_COLUMNAS: dict[str, str] = {
     'valvula':                    'Valvula',
     'VALVULA':                    'Valvula',
     'NROVALVULA':                 'Valvula',
+    'V':                          'Valvula',
+    'M':                          'Modulo',
     'Cama':                       'Cama',
     'N_cama':                     'Cama',
     'N_de_cama':                  'Cama',
@@ -349,6 +350,12 @@ _ALIAS_COLUMNAS: dict[str, str] = {
     'Intensidad_de_Lluvia_mm_hr': 'Intensidad_Lluvia',
     'Grados_Dia':                 'Grados_Dia',
     'Velocidad_Max_m_s':          'Velocidad_Max_Ms',
+    'Velocida_Max_m_s':           'Velocidad_Max_Ms',
+    'Fecha_Movil':                'Fecha',
+    'Nro_Valvula':                'Valvula',
+    'Estado_Fenolog':             'Estado_Planta',
+    'Tipo_de_Evaluacion':         'Evaluacion',
+    'N_Cama':                     'Cama',
     # Tareos
     'DNIRESPONSABLE':             'DNIResponsable',
     'DNI_RESPONSABLE':            'DNIResponsable',
@@ -388,16 +395,24 @@ _ALIAS_COLUMNAS: dict[str, str] = {
     'CantMuestra':                'CantMuestra',
     # Peladas / Conteos
     'Botones_Florales':           'BotonesFlorales',
+    'N_Botones_Florales':         'BotonesFlorales',
     'Flores':                     'Flores',
+    'N_Flores':                   'Flores',
     'Bayas_Pequenas':             'BayasPequenas',
+    'N_Bayas_Pequenas':           'BayasPequenas',
     'Bayas_Grandes_Verdes':       'BayasGrandes',
+    'Inicio_Crema_Fase_1':        'Fase1',
+    'Inicio_Crema_Fase_2':        'Fase2',
     'Bayas_Cremas':               'BayasCremas',
     'Bayas_Maduras':              'BayasMaduras',
     'Bayas_Cosechables':          'BayasCosechables',
     'Plantas_Productivas':        'PlantasProductivas',
     'Plantas_No_Productivas':     'PlantasNoProductivas',
     'Muestra':                    'Muestras',
+    'N_plantas_Evaluadas':        'Muestras',
+    'N_puntos':                   'Punto',
     'Yemas_Activadas':            'YemasActivadas',
+    'Yema_hinchada':              'YemasActivadas',
     'TOTAL_ORGANOS':              'Total_Organos',
     'Total_plantas':              'TotalPlantas',
     'Plantas_Proy':               'PlantasProy',
@@ -872,8 +887,12 @@ def _proyectar_dataframe_conteo_bronce(ruta_archivo: Path) -> pd.DataFrame:
     - Reporte diario: hoja única con título en fila 1 (header=1).
     """
     df = _leer_excel_hojas(ruta_archivo, ('BD', 'Hoja1'), header_idx=0)
-    if df.empty:
-        df = _leer_excel_especial(ruta_archivo, sheet_name=0, header_idx=1)
+    if df.empty or 'Fecha_Raw' not in df.columns:
+        df_h0 = _leer_excel_especial(ruta_archivo, sheet_name=0, header_idx=0)
+        if not df_h0.empty and 'Fecha_Raw' in df_h0.columns:
+            df = df_h0
+        else:
+            df = _leer_excel_especial(ruta_archivo, sheet_name=0, header_idx=1)
     if df.empty:
         return df
 
@@ -1257,7 +1276,12 @@ def _proyectar_dataframe_censo_plantas_bronce(ruta_archivo: Path) -> pd.DataFram
 
     # Identificar si el Excel ya viene en formato largo (tiene Estado_Planta y Cantidad)
     columnas_lower = {str(c).lower(): c for c in df.columns}
-    col_estado_largo = columnas_lower.get('estado_planta_raw') or columnas_lower.get('estado_planta') or columnas_lower.get('estado planta')
+    col_estado_largo = (
+        columnas_lower.get('estado_planta_raw')
+        or columnas_lower.get('estado_planta')
+        or columnas_lower.get('estado planta')
+        or columnas_lower.get('estado_fenolog_raw')
+    )
     col_cantidad = columnas_lower.get('cantidad_raw') or columnas_lower.get('cantidad')
 
     if col_estado_largo and col_cantidad:
@@ -1316,9 +1340,27 @@ def _proyectar_dataframe_telemetria_clima_bronce(ruta_archivo: Path) -> pd.DataF
 
     sector = _extraer_sector_climatico_desde_archivo(ruta_archivo) or reglas.parametro('SECTOR_CLIMATICO_DEFECTO')
 
+    # Si el Excel trae Fecha y Hora en columnas separadas (p.ej. pestaña BD (2)),
+    # sintetizar FechaHora_Raw = "YYYY-MM-DD HH:MM:SS" cuando FechaHora_Raw no existe o está vacía.
+    fecha_hora_serie = _serie_o_nulos(df, 'FechaHora_Raw')
+    if fecha_hora_serie.isna().all() and 'Fecha_Raw' in df.columns:
+        fecha_txt = df['Fecha_Raw'].astype(str).str.strip().str.slice(0, 10)
+        if 'Hora_Raw' in df.columns:
+            hora_limpia = (
+                df['Hora_Raw']
+                .astype(str)
+                .str.strip()
+                .str.extract(r'(\d{1,2}:\d{2}(?::\d{2})?)', expand=False)
+                .fillna('00:00:00')
+            )
+            combinado = (fecha_txt + ' ' + hora_limpia).where(df['Fecha_Raw'].notna(), None)
+        else:
+            combinado = fecha_txt.where(df['Fecha_Raw'].notna(), None)
+        fecha_hora_serie = combinado
+
     columnas_salida = {
         'Semana_Raw':              _serie_o_nulos(df, 'Semana_Raw'),
-        'FechaHora_Raw':           _serie_o_nulos(df, 'FechaHora_Raw'),
+        'FechaHora_Raw':           fecha_hora_serie,
         'Sector_Raw':              pd.Series([sector] * len(df), index=df.index),
         'Temp_Exterior_Raw':       _serie_o_nulos(df, 'Temp_Exterior_Raw'),
         'Temp_Maxima_Raw':         _serie_o_nulos(df, 'Temp_Maxima_Raw'),
@@ -1446,6 +1488,8 @@ def _alinear_dataframe_a_tabla(
 
     if 'Evaluador_Raw' in columnas_tabla and 'Evaluador_Raw' not in df.columns and 'Nombres_Raw' in df.columns:
         df['Evaluador_Raw'] = df['Nombres_Raw']
+    if 'Nombres_Raw' in columnas_tabla and 'Nombres_Raw' not in df.columns and 'Evaluador_Raw' in df.columns:
+        df['Nombres_Raw'] = df['Evaluador_Raw']
     if 'Variedad_Raw' in columnas_tabla and 'Variedad_Raw' not in df.columns and 'Descripcion_Raw' in df.columns:
         df['Variedad_Raw'] = df['Descripcion_Raw']
     if 'Tipo_Evaluacion_Raw' in columnas_tabla and 'Tipo_Evaluacion_Raw' not in df.columns and 'Evaluacion_Raw' in df.columns:

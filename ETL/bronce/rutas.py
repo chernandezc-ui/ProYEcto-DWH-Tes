@@ -174,7 +174,7 @@ FIRMAS_ENCABEZADOS: dict[str, tuple[int, frozenset[str]]] = {
         'temperatura', 'humedad_relativa', 'radiacion_solar', 'precipitacion',
         'velocidad_viento', 'evapotranspiracion', 'et0', 'estacion', 'punto_rocio',
     })),
-    'reporte_clima': (2, frozenset({
+    'reporte_clima': (3, frozenset({
         'temp_max', 'temp_min', 'hr_max', 'hr_min', 'lluvia', 'horas_frio',
     })),
     'evaluacion_pesos': (2, frozenset({
@@ -218,7 +218,7 @@ FIRMAS_ENCABEZADOS: dict[str, tuple[int, frozenset[str]]] = {
     })),
     'censo_plantas': (2, frozenset({
         'plantas_vivas', 'plantas_muertas', 'plantas_faltantes',
-        'censo', 'total_plantas',
+        'censo', 'total_plantas', 'estado_fenolog', 'fecha_movil', 'nro_valvula',
     })),
     'base_plantas_area': (2, frozenset({
         'area_ha', 'hectareas', 'plantas_instaladas',
@@ -230,50 +230,111 @@ FIRMAS_ENCABEZADOS: dict[str, tuple[int, frozenset[str]]] = {
 }
 
 
-def _leer_encabezados_excel(ruta_archivo: Path, max_filas: int = 10) -> set[str]:
+_PATRON_HOJA_BD = re.compile(r'(^|[^a-z0-9])(bd|base|bases|data|raw|general|registro)([^a-z0-9]|$)', re.IGNORECASE)
+
+
+def _extraer_tokens_hoja_openpyxl(ws, max_filas: int = 15, max_cols: int = 40) -> set[str]:
+    tokens: set[str] = set()
+    for i, fila in enumerate(ws.iter_rows(max_row=max_filas, max_col=max_cols, values_only=True)):
+        if i >= max_filas:
+            break
+        for celda in fila:
+            if isinstance(celda, str):
+                norm = _normalizar_nombre(celda)
+                if norm and len(norm) >= 2:
+                    tokens.add(norm)
+    return tokens
+
+
+def _ordenar_hojas_candidatas(sheet_names: list[str]) -> list[str]:
+    """Prioriza la primera hoja y hojas cuyo nombre sugiere tabla cruda (BD, Data, Base, Registro)."""
+    if not sheet_names:
+        return []
+    primera = sheet_names[0]
+    resto = sheet_names[1:]
+    prioritarias = [s for s in resto if _PATRON_HOJA_BD.search(s)]
+    otras = [s for s in resto if s not in prioritarias]
+    return [primera, *prioritarias, *otras]
+
+
+def _leer_encabezados_excel(ruta_archivo: Path, max_filas: int = 15, sheet_name: str | None = None) -> set[str]:
     """
-    Lee únicamente las primeras filas de la primera hoja de un .xlsx para extraer
-    los tokens normalizados de sus encabezados (rápido, sin cargar el archivo completo).
+    Lee únicamente las primeras filas de una hoja (o la primera hoja) de un .xlsx para extraer
+    los tokens normalizados de sus encabezados en tiempo constante (openpyxl read_only primero).
     """
     tokens: set[str] = set()
+    try:
+        import openpyxl
+
+        wb = openpyxl.load_workbook(ruta_archivo, read_only=True, data_only=True)
+        try:
+            ws = wb[sheet_name] if (sheet_name and sheet_name in wb.sheetnames) else wb.active
+            if ws is None:
+                return tokens
+            tokens = _extraer_tokens_hoja_openpyxl(ws, max_filas=max_filas)
+            if tokens:
+                return tokens
+        finally:
+            wb.close()
+    except Exception:
+        pass
+
     try:
         from python_calamine import CalamineWorkbook
 
         wb = CalamineWorkbook.from_path(str(ruta_archivo))
         if not wb.sheet_names:
             return tokens
-        filas = wb.get_sheet_by_name(wb.sheet_names[0]).to_python()
+        hoja_obj = sheet_name if (sheet_name and sheet_name in wb.sheet_names) else wb.sheet_names[0]
+        filas = wb.get_sheet_by_name(hoja_obj).to_python()
         for fila in filas[:max_filas]:
-            for celda in fila:
+            for celda in fila[:40]:
                 if isinstance(celda, str):
                     norm = _normalizar_nombre(celda)
                     if norm and len(norm) >= 2:
                         tokens.add(norm)
         return tokens
     except Exception:
-        pass
+        return tokens
 
+
+def detectar_hojas_bd_en_excel(
+    ruta_archivo: Path,
+    max_filas: int = 15,
+    solo_hojas_bd: bool = False,
+) -> list[tuple[str, str]]:
+    """
+    Inspecciona todas las hojas de un .xlsx y retorna una lista de pares
+    (nombre_hoja, carpeta_canonica) cuyas cabeceras coinciden con FIRMAS_ENCABEZADOS.
+    Permite detectar libros multi-hoja que esconden tablas crudas en pestañas BD / Data / Base.
+    """
+    hallazgos: list[tuple[str, str]] = []
+    carpetas_vistas: set[str] = set()
     try:
         import openpyxl
 
         wb = openpyxl.load_workbook(ruta_archivo, read_only=True, data_only=True)
         try:
-            ws = wb.active
-            if ws is None:
-                return tokens
-            for i, fila in enumerate(ws.iter_rows(values_only=True)):
-                if i >= max_filas:
-                    break
-                for celda in fila:
-                    if isinstance(celda, str):
-                        norm = _normalizar_nombre(celda)
-                        if norm and len(norm) >= 2:
-                            tokens.add(norm)
+            hojas = _ordenar_hojas_candidatas(list(wb.sheetnames))
+            for idx, nombre_hoja in enumerate(hojas):
+                if solo_hojas_bd and idx > 0 and not _PATRON_HOJA_BD.search(nombre_hoja):
+                    continue
+                ws = wb[nombre_hoja]
+                tokens = _extraer_tokens_hoja_openpyxl(ws, max_filas=max_filas)
+                if not tokens:
+                    continue
+                carpeta = clasificar_encabezados(tokens)
+                if carpeta and carpeta not in carpetas_vistas:
+                    carpetas_vistas.add(carpeta)
+                    hallazgos.append((nombre_hoja, carpeta))
         finally:
             wb.close()
     except Exception:
-        return tokens
-    return tokens
+        encabezados = _leer_encabezados_excel(ruta_archivo, max_filas=max_filas)
+        carpeta = clasificar_encabezados(encabezados) if encabezados else None
+        if carpeta:
+            hallazgos.append(('', carpeta))
+    return hallazgos
 
 
 def clasificar_encabezados(encabezados_normalizados: set[str]) -> str | None:
@@ -307,11 +368,28 @@ def _inferir_carpeta_por_encabezados(ruta_archivo: Path) -> str | None:
     """
     Clasifica automáticamente un Excel suelto analizando sus encabezados cuando
     el nombre del archivo no coincide con ningún alias conocido.
+    Si la primera hoja no coincide, inspecciona pestañas tipo BD / Data / Base.
     """
-    encabezados = _leer_encabezados_excel(ruta_archivo)
-    if not encabezados:
-        return None
-    return clasificar_encabezados(encabezados)
+    hallazgos = detectar_hojas_bd_en_excel(ruta_archivo, max_filas=15, solo_hojas_bd=True)
+    if hallazgos:
+        return hallazgos[0][1]
+    return None
+
+
+def obtener_archivos_pendientes(carpeta: Path) -> list[Path]:
+    """
+    Retorna todos los archivos .xlsx pendientes de una carpeta ordenados
+    cronológicamente (más antiguo → más reciente) para respetar el orden
+    de campañas/años al ingestar varios lotes en una sola corrida.
+    """
+    return sorted(
+        (
+            archivo
+            for archivo in carpeta.glob('*.xlsx')
+            if not archivo.name.startswith('~$') and not _archivo_tiene_marca_vigente(archivo)
+        ),
+        key=lambda archivo: (archivo.stat().st_mtime, archivo.name.lower()),
+    )
 
 
 def obtener_archivo_mas_reciente(carpeta: Path) -> Path | None:
@@ -319,16 +397,8 @@ def obtener_archivo_mas_reciente(carpeta: Path) -> Path | None:
     Retorna el archivo .xlsx más reciente de una carpeta (ignora temporales ~$).
     Si no hay archivos, retorna None.
     """
-    archivos = sorted(
-        (
-            archivo
-            for archivo in carpeta.glob('*.xlsx')
-            if not archivo.name.startswith('~$') and not _archivo_tiene_marca_vigente(archivo)
-        ),
-        key=lambda archivo: archivo.stat().st_mtime,
-        reverse=True
-    )
-    return archivos[0] if archivos else None
+    archivos = obtener_archivos_pendientes(carpeta)
+    return archivos[-1] if archivos else None
 
 
 def _ruta_marca_archivo(ruta_archivo: Path) -> Path:
@@ -355,15 +425,16 @@ def _archivo_tiene_marca_vigente(ruta_archivo: Path) -> bool:
 
 def listar_carpetas_con_archivos(carpeta_entrada: Path | None = None) -> list[tuple[str, Path, str]]:
     """
-    Recorre CARPETA_ENTRADA (o ACP_CARPETA_ENTRADA) y retorna solo las carpetas
-    que tienen al menos un archivo .xlsx pendiente.
+    Recorre CARPETA_ENTRADA (o ACP_CARPETA_ENTRADA) y retorna todos los archivos
+    .xlsx pendientes agrupados por tabla destino (ordenados cronológicamente
+    dentro de cada carpeta).
     Soporta subcarpetas clásicas Y archivos sueltos en la carpeta raíz
-    (auto-detectados por nombre o por sus encabezados de columna).
+    (auto-detectados por nombre o por sus encabezados de columna, incluyendo pestañas BD).
 
     Retorna lista de tuplas: (nombre_carpeta, ruta_archivo, tabla_destino)
     """
     raiz = carpeta_entrada if carpeta_entrada is not None else obtener_carpeta_entrada()
-    pendientes_por_carpeta: dict[str, Path] = {}
+    pendientes_por_carpeta: dict[str, list[Path]] = {}
 
     if raiz.exists():
         # 1) Subcarpetas (acepta tildes, mayusculas y separadores distintos).
@@ -375,16 +446,14 @@ def listar_carpetas_con_archivos(carpeta_entrada: Path | None = None) -> list[tu
             if not carpeta_canonica:
                 continue
 
-            archivo = obtener_archivo_mas_reciente(ruta)
-            if not archivo:
+            archivos = obtener_archivos_pendientes(ruta)
+            if not archivos:
                 continue
 
-            actual = pendientes_por_carpeta.get(carpeta_canonica)
-            if actual is None or archivo.stat().st_mtime > actual.stat().st_mtime:
-                pendientes_por_carpeta[carpeta_canonica] = archivo
+            pendientes_por_carpeta.setdefault(carpeta_canonica, []).extend(archivos)
 
-        # 2) Archivos sueltos en la carpeta única de entrada (nombre → encabezados).
-        for archivo in raiz.glob('*.xlsx'):
+        # 2) Archivos sueltos en la carpeta única de entrada (nombre → encabezados / pestañas BD).
+        for archivo in sorted(raiz.glob('*.xlsx'), key=lambda a: (a.stat().st_mtime, a.name.lower())):
             if archivo.name.startswith('~$') or _archivo_tiene_marca_vigente(archivo):
                 continue
 
@@ -395,15 +464,18 @@ def listar_carpetas_con_archivos(carpeta_entrada: Path | None = None) -> list[tu
             if not carpeta_canonica:
                 continue
 
-            actual = pendientes_por_carpeta.get(carpeta_canonica)
-            if actual is None or archivo.stat().st_mtime > actual.stat().st_mtime:
-                pendientes_por_carpeta[carpeta_canonica] = archivo
+            pendientes_por_carpeta.setdefault(carpeta_canonica, []).append(archivo)
 
     pendientes: list[tuple[str, Path, str]] = []
     for carpeta_canonica, tabla_destino in RUTAS.items():
-        archivo = pendientes_por_carpeta.get(carpeta_canonica)
-        if archivo:
-            pendientes.append((carpeta_canonica, archivo, tabla_destino))
+        archivos = pendientes_por_carpeta.get(carpeta_canonica)
+        if archivos:
+            archivos_ordenados = sorted(
+                archivos,
+                key=lambda a: (a.stat().st_mtime, a.name.lower()),
+            )
+            for archivo in archivos_ordenados:
+                pendientes.append((carpeta_canonica, archivo, tabla_destino))
 
     return pendientes
 

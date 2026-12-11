@@ -132,6 +132,8 @@ class ProcesadorTelemetriaClima(BaseFactProcessor):
                         )
                     mapeo_fechas[raw_f] = (None, None)
                 else:
+                    if hasattr(fecha, 'tzinfo') and fecha.tzinfo is not None:
+                        fecha = fecha.replace(tzinfo=None)
                     mapeo_fechas[raw_f] = (fecha, id_tiempo)
 
         df['Fecha_Evento_dt'] = df['FechaHora_Raw'].map(lambda x: mapeo_fechas.get(x, (None, None))[0])
