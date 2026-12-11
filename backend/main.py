@@ -45,6 +45,7 @@ from api.rutas_reinyeccion import enrutador_reinyeccion
 from api.rutas_alertas import enrutador_alertas
 from api.rutas_analista import enrutador_analista
 from api.rutas_proyecciones import enrutador_proyecciones
+from api.rutas_evaluaciones import enrutador_evaluaciones
 
 # Configura logging al importar el módulo (antes del lifespan)
 configurar_logging()
@@ -167,6 +168,7 @@ aplicacion.include_router(enrutador_reinyeccion,  prefix="/api")  # Herramienta 
 aplicacion.include_router(enrutador_alertas,      prefix="/api")  # Ack persistente de alertas
 aplicacion.include_router(enrutador_analista,     prefix="/api")  # Portal analista: charts + notificaciones
 aplicacion.include_router(enrutador_proyecciones, prefix="/api")
+aplicacion.include_router(enrutador_evaluaciones, prefix="/api")
 
 # ── Documentación Scalar (opcional, lazy import) ──────────────────────────────
 # `scalar_fastapi` añade ~100-300ms al cold-start si se importa al boot.
