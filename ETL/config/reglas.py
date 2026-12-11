@@ -116,6 +116,16 @@ def parametro_int(nombre: str) -> int:
     return _convertir(nombre, parametro(nombre), int)
 
 
+def parametro_bool(nombre: str) -> bool:
+    """Parametro verdadero/falso (1/0, true/false, si/no, on/off)."""
+    valor = parametro(nombre).casefold()
+    if valor in ('1', 'true', 't', 'si', 'sí', 'yes', 'y', 'on'):
+        return True
+    if valor in ('0', 'false', 'f', 'no', 'n', 'off'):
+        return False
+    raise ErrorConfiguracion(f"El parametro '{nombre}'='{valor}' no es verdadero/falso.")
+
+
 def lista(nombre: str) -> list[str]:
     """Parametro de tipo lista (JSON array o separadores , ; |)."""
     clave = ('lista', nombre)

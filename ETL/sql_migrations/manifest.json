@@ -71,7 +71,8 @@
     "fase67_purgar_columnas_ciclos_fenologicos.sql",
     "fase68_gold_marts_a_vistas.sql",
     "fase69_ciclos_fenologicos_grain_cinta_organo.sql",
-    "fase70_consolidar_vistas_gold.sql"
+    "fase70_consolidar_vistas_gold.sql",
+    "fase73_simplificar_base.sql"
   ],
   "manual_only": [
     "2026_05_19_limpieza_columnas_redundantes_bronce.sql",

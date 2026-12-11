@@ -266,3 +266,27 @@ class TestReglasMigradas:
                   'TOKENS_FECHA_NO_OPERATIVA', 'ESTADOS_FENOLOGICOS_CONTEO', 'FECHA_SIN_DATO'):
             assert n in nombres
         assert reglas.mapeo('MAPEO_ESTADO_PLANTA')['TOTAL_PLANTAS'] == '-1'
+
+
+# ── Gold deshabilitable por parametro ──────────────────────────────────────
+
+class TestGoldHabilitado:
+    def test_deshabilitado_no_toca_la_base(self):
+        from gold.marts import RESUMEN_GOLD_DESHABILITADO, refrescar_marts_seleccionados, refrescar_todos_los_marts
+        reglas.usar_fuente_en_memoria({'GOLD_HABILITADO': 'false'})
+        motor = MagicMock()
+        assert refrescar_todos_los_marts(motor) == RESUMEN_GOLD_DESHABILITADO
+        assert refrescar_marts_seleccionados(motor, ['Gold.Mart_Cosecha']) == RESUMEN_GOLD_DESHABILITADO
+        motor.begin.assert_not_called()
+
+    def test_habilitado_ejecuta_los_marts(self):
+        from gold.marts import refrescar_marts_seleccionados
+        reglas.usar_fuente_en_memoria({'GOLD_HABILITADO': 'true'})
+        motor = MagicMock()
+        with patch('gold.marts.FUNCIONES_MARTS', {'Gold.Mart_Cosecha': lambda conexion: 7}):
+            assert refrescar_marts_seleccionados(motor, ['Gold.Mart_Cosecha']) == {'Gold.Mart_Cosecha': 7}
+
+    def test_valor_invalido_es_error_claro(self):
+        reglas.usar_fuente_en_memoria({'GOLD_HABILITADO': 'quizas'})
+        with pytest.raises(reglas.ErrorConfiguracion, match='verdadero/falso'):
+            reglas.parametro_bool('GOLD_HABILITADO')

@@ -213,6 +213,7 @@
         "cosecha": "cosechable",
         "floracion": "flor",
         "floración": "flor",
+        "botón floral": "boton floral",
         "pequena": "pequena",
         "pequeña": "pequena",
         "punta verde": "verde",
@@ -395,6 +396,11 @@
         "Yema_Hinchada_Raw"
       ],
       "descripcion": "Columnas (en orden de prioridad) de donde sale la cantidad del estado 'Yema Hinchada'"
+    },
+    {
+      "nombre": "GOLD_HABILITADO",
+      "valor": "false",
+      "descripcion": "Si es false el ETL no refresca la capa Gold (Power BI ya no la consume; las vistas Gold se eliminaron en la fase 72)"
     }
   ]
 }

@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 _log = logging.getLogger("ETL_Pipeline")
 
+from config import reglas
 from config.parametros import obtener_int as obtener_param_int
 from utils.ejecucion import CONFIG_FACTS
 
@@ -92,6 +93,14 @@ def marts_bloqueados_por_fallas(
     }
     bloqueados |= {mart for mart in MARTS if mart not in marts_con_fact}
     return bloqueados
+
+
+def gold_habilitado() -> bool:
+    """La capa Gold se refresca solo si GOLD_HABILITADO=true en Config.Parametros_Pipeline."""
+    return reglas.parametro_bool('GOLD_HABILITADO')
+
+
+RESUMEN_GOLD_DESHABILITADO = {'Gold': 'DESHABILITADO (GOLD_HABILITADO=false)'}
 
 
 def _truncar(conexion, mart: str) -> None:
@@ -197,6 +206,10 @@ def refrescar_marts_seleccionados(
     facts_bloqueantes: conjunto activo del pipeline (desde DB); si None usa fallback local.
     marts_omitidos: marts que no deben refrescarse (ver marts_bloqueados_por_fallas).
     """
+    if not gold_habilitado():
+        _log.info('Gold deshabilitado (GOLD_HABILITADO=false): no se refrescan marts.')
+        return dict(RESUMEN_GOLD_DESHABILITADO)
+
     marts_set = set(marts) - set(marts_omitidos or ())
     marts_solicitados = [mart for mart in MARTS if mart in marts_set]
     if not marts_solicitados:
@@ -239,6 +252,10 @@ def refrescar_todos_los_marts(
             msg = f'Gold bloqueado - facts con error: {fallas}'
             _log.warning('[BLOCK] %s', msg)
             return {'BLOQUEADO': msg}
+
+    if not gold_habilitado():
+        _log.info('Gold deshabilitado (GOLD_HABILITADO=false): no se refrescan marts.')
+        return dict(RESUMEN_GOLD_DESHABILITADO)
 
     resumen = {}
     omitidos = set(marts_omitidos or ())

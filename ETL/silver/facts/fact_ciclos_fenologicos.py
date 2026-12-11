@@ -176,7 +176,14 @@ class ProcesadorCiclosFenologicos(BaseFactProcessor):
                 s = str(val).strip()
                 return s if s and s.lower() not in ('nan', 'none') else None
 
-            categoria_raw = titulo(_safe_str(r.get('Etapa_Fenologica_Raw')) or _safe_str(v_r.get('Stage_Raw')) or _safe_str(v_r.get('Categoria_Raw')))
+            # DESCRIPCIONESTADOCICLO_Raw: filas cargadas antes de mapear esa columna
+            # a Etapa_Fenologica_Raw (la etapa quedaba dentro de Valores_Raw).
+            categoria_raw = titulo(
+                _safe_str(r.get('Etapa_Fenologica_Raw'))
+                or _safe_str(v_r.get('DESCRIPCIONESTADOCICLO_Raw'))
+                or _safe_str(v_r.get('Stage_Raw'))
+                or _safe_str(v_r.get('Categoria_Raw'))
+            )
             id_estado = obtener_id_estado_fenologico(categoria_raw, self.engine)
             if id_estado is None:
                 # Antes la fila se marcaba PROCESADO (arriba) y se saltaba sin

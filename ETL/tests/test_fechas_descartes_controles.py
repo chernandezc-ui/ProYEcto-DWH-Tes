@@ -120,6 +120,31 @@ class TestCiclosEstadoNoReconocido:
         assert proc.ids_rechazados == [2]
         assert proc.resumen['cuarentena'][0]['motivo'] == 'Estado fenologico no reconocido'
 
+    def test_etapa_dentro_de_valores_raw_se_resuelve(self, lookups):
+        # Filas cargadas cuando DESCRIPCIONESTADOCICLO aun no se mapeaba a
+        # Etapa_Fenologica_Raw: la etapa llega solo dentro de Valores_Raw.
+        proc = _proc_ciclos()
+        fila = _fila_ciclo(5, etapa=None, valores='SEMANA_Raw=32 | DESCRIPCIONESTADOCICLO_Raw=FLOR | Dias_Raw=0')
+        payload = proc._construir_payload(pd.DataFrame([fila]))
+        assert [r['id_origen_rastreo'] for r in payload] == [5]
+        assert payload[0]['ID_Estado_Fenologico'] == 3
+        assert proc.ids_rechazados == []
+
+    def test_etapa_de_columna_tiene_prioridad_sobre_valores_raw(self, lookups):
+        proc = _proc_ciclos()
+        fila = _fila_ciclo(6, etapa='Flor', valores='DESCRIPCIONESTADOCICLO_Raw=Xyz')
+        payload = proc._construir_payload(pd.DataFrame([fila]))
+        assert [r['id_origen_rastreo'] for r in payload] == [6]
+
+
+class TestAliasEstadoFenologico:
+    def test_boton_floral_con_tilde_resuelve_al_estado_sin_tilde(self):
+        from mdm import lookup
+        dim = {'boton floral': 1, 'flor': 2}
+        with patch.object(lookup, '_obtener_mapa_dim', return_value=dim):
+            assert lookup.obtener_id_estado_fenologico('Botón Floral', MagicMock()) == 1
+            assert lookup.obtener_id_estado_fenologico('CRRE', MagicMock()) is None
+
 
 # ── resolver_dimensiones_batch: nulos ──────────────────────────────────────
 

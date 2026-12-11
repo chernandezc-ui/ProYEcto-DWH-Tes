@@ -452,6 +452,7 @@ _ALIAS_COLUMNAS: dict[str, str] = {
     'ORGANO':                     'Organo',
     'IDESTADOCICLO':              'ID_Estado_Ciclo',
     'EPATA_FENOLOGICA':           'Etapa_Fenologica',
+    'DESCRIPCIONESTADOCICLO':     'Etapa_Fenologica',   # layout actual: hoja BD con DESCRIPCIONESTADOCICLO
     'COLOR':                      'Color',
     # Fiscalización
     'CARTILLA':                   'Cartilla',
