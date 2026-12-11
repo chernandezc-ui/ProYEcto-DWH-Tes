@@ -1470,6 +1470,11 @@ def _alinear_dataframe_a_tabla(
         df['Peso_Neto_Raw'] = df['Kg_Total_Raw']
     if 'Peso_Bruto_Raw' in columnas_tabla and 'Peso_Bruto_Raw' not in df.columns and 'Kg_Total_Raw' in df.columns:
         df['Peso_Bruto_Raw'] = df['Kg_Total_Raw']
+    if 'KgNeto_Raw' in columnas_tabla and 'KgNeto_Raw' not in df.columns:
+        if 'Kg_Total_Raw' in df.columns:
+            df['KgNeto_Raw'] = df['Kg_Total_Raw']
+        elif 'Peso_Neto_Raw' in df.columns:
+            df['KgNeto_Raw'] = df['Peso_Neto_Raw']
 
     # Mapeo específico para Cosecha_SAP: KgNeto_Raw -> Kg_Total_Raw
     if (

@@ -42,6 +42,8 @@ def _leer_bronce_cosecha(engine: Engine) -> pd.DataFrame:
                 Fecha_Raw,
                 Fundo_Raw,
                 Modulo_Raw,
+                Turno_Raw,
+                Valvula_Raw,
                 Variedad_Raw,
                 KgNeto_Raw,
                 Jabas_Raw,
@@ -109,8 +111,8 @@ class ProcesadorCosechaReporte(BaseFactProcessor):
             col_modulo='Modulo_Raw',
             col_variedad='Variedad_Canonica',
             col_fundo='Fundo_Raw',
-            col_turno=None,
-            col_valvula=None,
+            col_turno='Turno_Raw',
+            col_valvula='Valvula_Raw',
             dominio_fecha='cosecha_sap'
         )
 
@@ -155,8 +157,8 @@ class ProcesadorCosechaSAP(BaseFactProcessor):
             col_modulo='Modulo_Raw',
             col_variedad='Variedad_Canonica',
             col_fundo='Fundo_Raw',
-            col_turno=None,
-            col_valvula=None,
+            col_turno='Turno_Raw',
+            col_valvula='Valvula_Raw',
             dominio_fecha='cosecha_sap'
         )
 

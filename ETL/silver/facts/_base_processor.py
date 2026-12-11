@@ -1016,6 +1016,7 @@ class BaseFactProcessor:
                         [f"dest.[{c}] = src.[{c}]" for c in columnas_dest if c not in columnas_fisicas_key]
                     )
                     sql_merge = text(f"""
+                        SET NOCOUNT ON;
                         DECLARE @acciones TABLE (accion NVARCHAR(10));
                         MERGE {self.tabla_destino} AS dest
                         USING {nombre_temp} AS src

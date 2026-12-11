@@ -591,6 +591,19 @@ def _resolver_id_geografia_desde_catalogos(engine: Engine,
     if not candidatos:
         return None
 
+    if len(candidatos) > 1 and id_sector == 0:
+        # Cuando el archivo no incluye Sector (id_sector == 0), descartar la fila
+        # generica SIN_SECTOR (ID_Sector_Catalogo == 0) si existe exactamente una
+        # geografia vigente con sector real/mapa (ID_Sector_Catalogo > 0).
+        # Si compiten 2 o mas sectores reales, se preserva GEOGRAFIA_AMBIGUA.
+        con_sector = [c for c in candidatos if int(c.get('ID_Sector_Catalogo') or 0) > 0]
+        if len(con_sector) == 1:
+            candidatos = con_sector
+        elif len(con_sector) == 0:
+            sin_sector = [c for c in candidatos if int(c.get('ID_Sector_Catalogo') or 0) == 0]
+            if len(sin_sector) == 1:
+                candidatos = sin_sector
+
     if len(candidatos) > 1:
         return {
             'id_geografia': None,
