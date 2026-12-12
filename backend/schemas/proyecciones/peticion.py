@@ -3,7 +3,6 @@ from typing import Optional, Dict, Any
 
 from pydantic import BaseModel, Field, model_validator
 
-from dominio.proyecciones import normalizar_constantes_biologicas, preparar_parametros
 
 class PeticionEjecutarProyeccion(BaseModel):
     id_tiempo: int = Field(..., description="ID del tiempo base (YYYYMMDD)")
@@ -25,6 +24,8 @@ class PeticionEjecutarProyeccion(BaseModel):
     def validar_parametros(cls, datos: Any) -> Any:
         if not isinstance(datos, Mapping) or "id_tiempo" not in datos:
             return datos
+
+        from dominio.proyecciones import normalizar_constantes_biologicas, preparar_parametros
 
         # Validar los valores originales evita que la coerción numérica de
         # Pydantic convierta booleanos en porcentajes, márgenes o fechas.

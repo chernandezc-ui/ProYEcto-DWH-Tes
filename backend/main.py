@@ -15,6 +15,18 @@ Arranque por módulo (dev con reload):
 
 import asyncio
 from contextlib import asynccontextmanager
+import os
+
+# Acotar threadpools de librerías nativas (OpenBLAS/Polars/OMP) cuando se carguen
+# bajo demanda, evitando picos de 80%+ CPU en equipos locales.
+for _var in (
+    "OPENBLAS_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "POLARS_MAX_THREADS",
+):
+    os.environ.setdefault(_var, "2")
 
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -198,6 +210,6 @@ if __name__ == "__main__":
         host=settings.host,
         port=settings.puerto,
         workers=settings.workers,
-        reload=settings.reload or settings.es_desarrollo,
+        reload=settings.reload,
         log_level=settings.log_nivel.lower(),
     )

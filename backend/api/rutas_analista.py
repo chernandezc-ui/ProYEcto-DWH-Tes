@@ -25,7 +25,6 @@ from schemas.analista.modelos import (
 )
 from servicios.servicio_analista_charts import generar_figura, listar_vistas
 from servicios.servicio_analista_notificaciones import obtener_notificaciones
-import repositorios.repo_proyecciones as repo_proy
 
 enrutador_analista = APIRouter(prefix="/v1/analista", tags=["Analista"])
 
@@ -83,6 +82,7 @@ async def get_notificaciones(
 async def get_home(
     usuario=Depends(obtener_usuario_actual),
 ) -> dict[str, Any]:
+    import repositorios.repo_proyecciones as repo_proy
     clave = f"ANALISTA_HOME_{usuario.nombre_usuario}"
     data = await asyncio.to_thread(repo_proy.leer_param_json, clave)
     if data is None:
@@ -99,6 +99,7 @@ async def patch_home(
     body: dict[str, Any],
     usuario=Depends(obtener_usuario_actual),
 ) -> dict[str, Any]:
+    import repositorios.repo_proyecciones as repo_proy
     clave = f"ANALISTA_HOME_{usuario.nombre_usuario}"
     ok = await asyncio.to_thread(
         repo_proy.guardar_param_json,

@@ -2,16 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
-import pandas as pd
-import plotly.graph_objects as go
-import plotly.express as px
-import plotly.io as pio
 from sqlalchemy import text
 
 from nucleo.conexion import obtener_engine
 from schemas.analista.modelos import ConfigWidget, RespuestaWidget, InfoVista
+
+if TYPE_CHECKING:
+    import pandas as pd
+    import plotly.graph_objects as go
+
+
+def _plotly():
+    import plotly.express as px
+    import plotly.graph_objects as go
+    import plotly.io as pio
+    return go, px, pio
 
 _TEMPLATE = "plotly_dark"
 
@@ -198,6 +205,7 @@ def _build_query(config: ConfigWidget) -> tuple[str, dict[str, Any]]:
 
 
 def _cargar_datos(config: ConfigWidget) -> pd.DataFrame:
+    import pandas as pd
     info = _info_vista(config.vista)
     if config.grupo_by and config.grupo_by not in info.columnas:
         raise ValueError(
@@ -210,6 +218,7 @@ def _cargar_datos(config: ConfigWidget) -> pd.DataFrame:
 
 
 def _fig_response(fig: go.Figure, df: pd.DataFrame) -> RespuestaWidget:
+    _, _, pio = _plotly()
     # plotly.io.to_json usa el PlotlyJSONEncoder, que convierte numpy.ndarray,
     # fechas y otros tipos no nativos a JSON. Volvemos a parsear a dict puro
     # para que Pydantic pueda serializar la respuesta sin errores.
@@ -218,36 +227,42 @@ def _fig_response(fig: go.Figure, df: pd.DataFrame) -> RespuestaWidget:
 
 
 def _linea(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    _, px, _ = _plotly()
     if not c.eje_x or not c.eje_y:
         raise ValueError("tipo 'linea' requiere eje_x y eje_y.")
     return px.line(df, x=c.eje_x, y=c.eje_y, color=c.grupo_by, template=_TEMPLATE)
 
 
 def _barra(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    _, px, _ = _plotly()
     if not c.eje_x or not c.eje_y:
         raise ValueError("tipo 'barra' requiere eje_x y eje_y.")
     return px.bar(df, x=c.eje_x, y=c.eje_y, color=c.grupo_by, barmode="group", template=_TEMPLATE)
 
 
 def _area(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    _, px, _ = _plotly()
     if not c.eje_x or not c.eje_y:
         raise ValueError("tipo 'area' requiere eje_x y eje_y.")
     return px.area(df, x=c.eje_x, y=c.eje_y, color=c.grupo_by, template=_TEMPLATE)
 
 
 def _scatter(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    _, px, _ = _plotly()
     if not c.eje_x or not c.eje_y:
         raise ValueError("tipo 'scatter' requiere eje_x y eje_y.")
     return px.scatter(df, x=c.eje_x, y=c.eje_y, color=c.grupo_by, template=_TEMPLATE)
 
 
 def _pie(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    _, px, _ = _plotly()
     if not c.eje_x or not c.eje_y:
         raise ValueError("tipo 'pie' requiere eje_x (dimensión) y eje_y (valor).")
     return px.pie(df, names=c.eje_x, values=c.eje_y, hole=0.4, template=_TEMPLATE)
 
 
 def _kpi(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    go, _, _ = _plotly()
     col = c.metrica or c.eje_y
     if not col:
         raise ValueError("tipo 'kpi' requiere 'metrica' o 'eje_y'.")
@@ -263,6 +278,7 @@ def _kpi(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
 
 
 def _tabla(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    go, _, _ = _plotly()
     cols = c.columnas or list(df.columns[:6])
     cols_validos = [col for col in cols if col in df.columns]
     if not cols_validos:
@@ -279,6 +295,8 @@ def _tabla(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
 
 
 def _forecast(c: ConfigWidget, df: pd.DataFrame) -> go.Figure:
+    import pandas as pd
+    go, _, _ = _plotly()
     try:
         from statsmodels.tsa.holtwinters import ExponentialSmoothing
     except ImportError as exc:

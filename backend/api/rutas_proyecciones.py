@@ -1,16 +1,24 @@
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from dominio.proyecciones import ErrorValidacionProyeccion, calcular_comparativo_semanal
 from nucleo.auth import require_rol
 from schemas.proyecciones.peticion import PeticionEjecutarProyeccion
 from schemas.proyecciones.respuesta import RespuestaProyeccion
-import servicios.servicio_proyecciones as servicio
 
 enrutador_proyecciones = APIRouter(prefix="/v1/proyecciones", tags=["Proyecciones"])
 
 
+def _dom():
+    import dominio.proyecciones as dom
+    return dom
+
+
+def _svc():
+    import servicios.servicio_proyecciones as servicio
+    return servicio
+
+
 def _construir_respuesta_proyeccion(resultado: dict) -> RespuestaProyeccion:
-    filas = calcular_comparativo_semanal(
+    filas = _dom().calcular_comparativo_semanal(
         resultado["df_semanal"],
         resultado.get("df_anterior"),
     )
@@ -28,7 +36,7 @@ def _construir_respuesta_proyeccion(resultado: dict) -> RespuestaProyeccion:
 
 @enrutador_proyecciones.get("/fechas", dependencies=[Depends(require_rol("viewer"))])
 async def fechas_disponibles():
-    fechas = await servicio.obtener_fechas_disponibles()
+    fechas = await _svc().obtener_fechas_disponibles()
     return {"fechas": fechas}
 
 
@@ -55,34 +63,34 @@ async def integridad_datos(
 
 @enrutador_proyecciones.get("/matriz", dependencies=[Depends(require_rol("viewer"))])
 async def cargar_matriz():
-    return await servicio.obtener_matriz_proyeccion()
+    return await _svc().obtener_matriz_proyeccion()
 
 
 @enrutador_proyecciones.post("/matriz", dependencies=[Depends(require_rol("analista_mdm"))])
 async def guardar_matriz(matriz: Dict[str, Dict[str, Any]]):
     try:
-        return await servicio.guardar_matriz_proyeccion(matriz)
-    except ErrorValidacionProyeccion as error:
+        return await _svc().guardar_matriz_proyeccion(matriz)
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @enrutador_proyecciones.get("/constantes", dependencies=[Depends(require_rol("viewer"))])
 async def cargar_constantes():
-    return await servicio.obtener_constantes_biologicas()
+    return await _svc().obtener_constantes_biologicas()
 
 
 @enrutador_proyecciones.put("/constantes", dependencies=[Depends(require_rol("analista_mdm"))])
 async def guardar_constantes(constantes: Dict[str, Any]):
     try:
-        return await servicio.guardar_constantes_biologicas(constantes)
-    except ErrorValidacionProyeccion as error:
+        return await _svc().guardar_constantes_biologicas(constantes)
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @enrutador_proyecciones.post("/simular", response_model=RespuestaProyeccion, dependencies=[Depends(require_rol("analista_mdm"))])
 async def simular(peticion: PeticionEjecutarProyeccion):
     try:
-        resultado = await servicio.simular_proyeccion(
+        resultado = await _svc().simular_proyeccion(
             id_tiempo=peticion.id_tiempo,
             matriz_inputs=peticion.matriz_inputs,
             margen_pesimista=peticion.margen_pesimista,
@@ -94,7 +102,7 @@ async def simular(peticion: PeticionEjecutarProyeccion):
             constantes=peticion.constantes,
         )
         return _construir_respuesta_proyeccion(resultado)
-    except ErrorValidacionProyeccion as error:
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
@@ -113,9 +121,9 @@ async def ejecutar(peticion: PeticionEjecutarProyeccion):
         }
         if peticion.constantes is not None:
             kwargs["constantes"] = peticion.constantes
-        resultado = await servicio.ejecutar_proyeccion(**kwargs)
+        resultado = await _svc().ejecutar_proyeccion(**kwargs)
         return _construir_respuesta_proyeccion(resultado)
-    except ErrorValidacionProyeccion as error:
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
@@ -128,14 +136,14 @@ async def precision_proyeccion(
     fundo: Optional[str] = None,
 ):
     try:
-        return await servicio.obtener_precision_proyeccion(
+        return await _svc().obtener_precision_proyeccion(
             id_tiempo=id_tiempo,
             modulo=modulo,
             variedad=variedad,
             condicion=condicion,
             fundo=fundo,
         )
-    except ErrorValidacionProyeccion as error:
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
@@ -148,12 +156,12 @@ async def incidencias_datos_proyeccion(
     fundo: Optional[str] = None,
 ):
     try:
-        return await servicio.obtener_incidencias_datos(
+        return await _svc().obtener_incidencias_datos(
             id_tiempo=id_tiempo,
             modulo=modulo,
             variedad=variedad,
             condicion=condicion,
             fundo=fundo,
         )
-    except ErrorValidacionProyeccion as error:
+    except _dom().ErrorValidacionProyeccion as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

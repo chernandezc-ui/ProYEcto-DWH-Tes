@@ -262,70 +262,110 @@ def health() -> JSONResponse:
 
 # ── GET /health/telemetria/stream (SSE) ─────────────────────────────────────────────
 
+_TELEMETRIA_CACHE_TTL_SEG = 4.0
+_CALIDAD_CACHE_TTL_SEG = 9.0
+_telemetria_cache: tuple[float, dict] | None = None
+_calidad_cache: tuple[float, dict] | None = None
+_telemetria_lock = asyncio.Lock()
+_calidad_lock = asyncio.Lock()
+
+
+async def _obtener_snapshot_telemetria() -> dict:
+    """Comparte el snapshot de telemetría entre todas las pestañas SSE por 4 s."""
+    global _telemetria_cache
+    import time
+    ahora = time.monotonic()
+    if _telemetria_cache is not None and (ahora - _telemetria_cache[0]) < _TELEMETRIA_CACHE_TTL_SEG:
+        return _telemetria_cache[1]
+    async with _telemetria_lock:
+        ahora = time.monotonic()
+        if _telemetria_cache is not None and (ahora - _telemetria_cache[0]) < _TELEMETRIA_CACHE_TTL_SEG:
+            return _telemetria_cache[1]
+        bd_info = await asyncio.to_thread(verificar_conexion)
+        cp_resumen: dict = {}
+        worker_info = None
+        try:
+            cp_resumen = await asyncio.to_thread(obtener_resumen_control_plane)
+        except Exception:
+            pass
+        try:
+            worker_info = await asyncio.to_thread(
+                obtener_estado_worker, _RUNNER_HEARTBEAT_TTL_SEG
+            )
+        except Exception:
+            worker_info = None
+
+        runner_vivo: bool | None = None
+        runner_estado: str | None = None
+        runner_seg: int | None = None
+        if worker_info is not None:
+            runner_vivo = bool(worker_info.get("vivo", False))
+            runner_seg = worker_info.get("segundos_desde_heartbeat")
+            runner_estado = (
+                "runner_caido"
+                if not runner_vivo
+                else ("ocupado" if worker_info.get("estado_worker") == "EJECUTANDO" else "libre")
+            )
+
+        snapshot = {
+            "conectado":                  bd_info.get("conectado", False),
+            "latencia_ms":                bd_info.get("latencia_ms", None),
+            "corridas_activas":           cp_resumen.get("corridas_activas", 0),
+            "comandos_pendientes":        cp_resumen.get("comandos_pendientes", 0),
+            "comandos_procesando":        cp_resumen.get("comandos_procesando", 0),
+            "runner_vivo":                runner_vivo,
+            "runner_estado":              runner_estado,
+            "runner_segundos_sin_latido": runner_seg,
+            "timestamp":                  datetime.now(tz=timezone.utc).isoformat(),
+            "_version_sql":               bd_info.get("version", "—"),
+        }
+        _telemetria_cache = (time.monotonic(), snapshot)
+        return snapshot
+
+
+async def _obtener_snapshot_calidad() -> dict:
+    """Comparte el snapshot de calidad SSE entre pestañas abiertas por 9 s."""
+    global _calidad_cache
+    import time
+    ahora = time.monotonic()
+    if _calidad_cache is not None and (ahora - _calidad_cache[0]) < _CALIDAD_CACHE_TTL_SEG:
+        return _calidad_cache[1]
+    async with _calidad_lock:
+        ahora = time.monotonic()
+        if _calidad_cache is not None and (ahora - _calidad_cache[0]) < _CALIDAD_CACHE_TTL_SEG:
+            return _calidad_cache[1]
+        resumen = await asyncio.to_thread(obtener_resumen_calidad_hoy)
+        _calidad_cache = (time.monotonic(), resumen)
+        return resumen
+
+
 async def _generar_telemetria(request: Request, es_admin: bool) -> AsyncGenerator[dict, None]:
     """
-    Generador SSE: emite métricas del sistema cada 3 segundos.
-    Consumido por el dashboard SSR del portal (iframe EventSource).
-    Emite JSON con: latencia_ms, corridas_activas, comandos_pendientes, timestamp.
+    Generador SSE: emite métricas del sistema cada 5 segundos usando caché compartida.
     version_sql solo se incluye cuando es_admin=True (S-7).
-    Máximo 1200 iteraciones (~1 hora) para liberar recursos.
+    Máximo 720 iteraciones (~1 hora) para liberar recursos.
     """
     import json
-    for _ in range(1200):
+    for _ in range(720):
         if await request.is_disconnected():
             return
         try:
-            bd_info = await asyncio.to_thread(verificar_conexion)
-            cp_resumen = {}
-            worker_info = None
-            try:
-                cp_resumen = await asyncio.to_thread(obtener_resumen_control_plane)
-            except Exception:
-                pass
-            try:
-                worker_info = await asyncio.to_thread(
-                    obtener_estado_worker, _RUNNER_HEARTBEAT_TTL_SEG
-                )
-            except Exception:
-                worker_info = None
-
-            runner_vivo: bool | None = None
-            runner_estado: str | None = None
-            runner_seg: int | None = None
-            if worker_info is not None:
-                runner_vivo = bool(worker_info.get("vivo", False))
-                runner_seg = worker_info.get("segundos_desde_heartbeat")
-                runner_estado = (
-                    "runner_caido"
-                    if not runner_vivo
-                    else ("ocupado" if worker_info.get("estado_worker") == "EJECUTANDO" else "libre")
-                )
-
-            payload: dict = {
-                "conectado":                  bd_info.get("conectado", False),
-                "latencia_ms":                bd_info.get("latencia_ms", None),
-                "corridas_activas":           cp_resumen.get("corridas_activas", 0),
-                "comandos_pendientes":        cp_resumen.get("comandos_pendientes", 0),
-                "comandos_procesando":        cp_resumen.get("comandos_procesando", 0),
-                "runner_vivo":                runner_vivo,
-                "runner_estado":              runner_estado,
-                "runner_segundos_sin_latido": runner_seg,
-                "timestamp":                  datetime.now(tz=timezone.utc).isoformat(),
-            }
+            snap = await _obtener_snapshot_telemetria()
+            payload = {k: v for k, v in snap.items() if k != "_version_sql"}
             if es_admin:
-                payload["version_sql"] = bd_info.get("version", "—")
+                payload["version_sql"] = snap.get("_version_sql", "—")
             yield {"event": "telemetria", "data": json.dumps(payload)}
         except Exception as exc:
             yield {"event": "error", "data": json.dumps({"error": str(exc)})}
 
-        await asyncio.sleep(3)
+        await asyncio.sleep(5)
 
 
 @enrutador_health.get(
     "/health/telemetria/stream",
     summary="Stream SSE de telemetría del sistema",
     description=(
-        "Abre un canal SSE que emite métricas del sistema cada 3 segundos: "
+        "Abre un canal SSE que emite métricas del sistema cada 5 segundos (caché compartida): "
         "latencia de BD, corridas activas, comandos en cola y timestamp. "
         "Consume desde el browser vía EventSource para dashboards SSR. "
         "Requiere autenticación Bearer con rol viewer o superior."
@@ -346,8 +386,7 @@ async def stream_telemetria(
 
 async def _generar_calidad(request: Request) -> AsyncGenerator[dict, None]:
     """
-    Generador SSE: emite métricas de calidad de datos cada 10 segundos.
-    Extrae información de errores recientes en Bronce.
+    Generador SSE: emite métricas de calidad de datos cada 10 segundos (caché compartida).
     Máximo 360 iteraciones (~1 hora) para liberar recursos.
     """
     import json
@@ -355,7 +394,7 @@ async def _generar_calidad(request: Request) -> AsyncGenerator[dict, None]:
         if await request.is_disconnected():
             return
         try:
-            resumen = await asyncio.to_thread(obtener_resumen_calidad_hoy)
+            resumen = await _obtener_snapshot_calidad()
             yield {"event": "calidad", "data": json.dumps(resumen)}
         except Exception as exc:
             yield {"event": "error", "data": json.dumps({"error": str(exc)})}

@@ -1,12 +1,12 @@
 """
 servicios/servicio_ingesta.py
 ================================
-Servicio para validar archivos CSV en memoria usando Polars.
+Servicio para validar archivos CSV en memoria (stdlib csv, sin sobrecarga de RAM en boot).
 """
 
 from __future__ import annotations
+import csv
 import io
-import polars as pl
 from nucleo.logging import obtener_logger
 from fastapi import UploadFile
 
@@ -15,21 +15,26 @@ log = obtener_logger(__name__)
 async def validar_csv_polars(archivo: UploadFile, tabla_destino: str) -> dict:
     """
     Lee un CSV en memoria y retorna un diccionario con filas válidas y con errores.
-    Este es un validador genérico que luego se puede extender con validaciones contra BD.
+    Usa csv.DictReader estándar para evitar cargar ~16 MB de Polars al arranque.
     """
     contenido = await archivo.read()
-    
+
     try:
-        # Leemos el CSV directamente en memoria con Polars
-        df = pl.read_csv(contenido)
+        try:
+            texto = contenido.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            texto = contenido.decode("latin-1")
+        reader = csv.DictReader(io.StringIO(texto))
+        columnas = [c for c in (reader.fieldnames or []) if c is not None]
+        if not columnas:
+            raise ValueError("El CSV no contiene encabezados válidos.")
+        filas = list(reader)
     except Exception as e:
-        log.error("Error al leer CSV con Polars", exc_info=True)
+        log.error("Error al leer CSV", exc_info=True)
         return {
             "valido": False,
             "error_general": f"No se pudo parsear el CSV. Verifica que sea un archivo separado por comas. Detalles: {str(e)}"
         }
-
-    filas = df.to_dicts()
     
     validos = []
     con_errores = []
@@ -84,7 +89,7 @@ async def validar_csv_polars(archivo: UploadFile, tabla_destino: str) -> dict:
     return {
         "valido": True,
         "total_filas": len(filas),
-        "columnas": df.columns,
+        "columnas": columnas,
         "filas_validas": validos,
         "filas_con_errores": con_errores,
     }
