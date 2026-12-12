@@ -1,15 +1,19 @@
 # Respuestas y Guía Técnica para el Revisor de Tesis
 
-> **Nota importante sobre la base de datos:** Los resultados numéricos de pruebas (`P1`, `P2`, `P4`, `P6`) deben ejecutarse **en tu base de datos recargada** (la instancia donde realizaste la recarga para la revalidación). En este documento se entregan:
-> 1. Los **scripts T-SQL listos para SSMS** (copiar y ejecutar con `F5`) para sacar los números exactos de tu base recargada.
-> 2. Las **respuestas técnicas cerradas** basadas en el código fuente, historial Git y fuentes oficiales para los puntos que no dependen de esa base.
+> **Actualización verificada sobre la base recargada (`2026-12-11`):** Todas las pruebas (`P1`, `P2`, `P3`, `P4` y `P6`), el diccionario de datos (`Anexo_Diccionario_Datos.csv`, `1,049` columnas) y las 5 figuras PNG HD (`Fig1`–`Fig4`, `Fig6`) **ya fueron re-ejecutadas directamente sobre la base de datos recargada** (`CUBOX\MSSQLSERVER01 / ACP_DataWarehose_Proyecciones`) y están 100% alineadas con [`docs/Informe_Completo_Validacion_Pipeline.md`](Informe_Completo_Validacion_Pipeline.md). Se conservan los scripts T-SQL abajo para reproducibilidad en SSMS.
 
 ---
 
 ## I. Imprescindible
 
-### 1. Volver a correr las pruebas P1, P2, P4 y P6 en la base recargada
-Para que las **Tablas 37 a 41** y **Figuras 14 a 18** salgan exactamente de la misma base que la revalidación, ejecuta este bloque T-SQL en SSMS conectado a tu base recargada y exporta cada resultado (clic derecho → *Save Results As CSV*):
+### 1. Volver a correr las pruebas P1, P2, P4 y P6 en la base recargada ✅ EJECUTADO
+Las pruebas `P1`, `P2`, `P3`, `P4` y `P6` ya fueron re-ejecutadas en vivo sobre la base recargada (y se regeneraron las 5 figuras HD en `C:\Users\CUBITOX\Music\anexo\capturas\`):
+- **P1 (Volumen y reconciliación):** `1,622,627` filas en `10` tablas Bronce pobladas (`23` fuentes en `RUTAS` / `24` tablas físicas) → **`3,613,114` filas en `11` tablas `Silver.Fact_*`** (`0` duplicados); `Auditoria.Log_Carga` (`142` registros: `140` `OK`, `1` `CB_CRITICO`, `1` `ERROR`); `MDM.Cuarentena` (`138,342` `PENDIENTE`); reconciliación `Bronce.Conteo_Fruta` (`825,376` = `713,549` `PROCESADO` + `111,827` `RECHAZADO`, dif. `0`).
+- **P2 (Calidad Bronce vs Silver):** `Bronce.Conteo_Fruta` (`n = 825,376`) → `Silver.Fact_Conteo_Fenologico` (`n = 2,837,778`): Completitud `29.34% → 100.00%`, Validez `36.44% → 100.00%`, Variedad exacta CS `3.50% → 100.00%`, Variedad CI `86.39% → 100.00%`, Evaluador `21.52% → 100.00%`, Duplicados `23.85% (196,879) → 0.00% (0)`.
+- **P4 (Integridad geográfica):** **`100.00%`** (`3,526,058 / 3,526,058`, `0` huérfanos) en las **10 tablas de hechos geográficas** (`Fact_Telemetria_Clima` = `87,056` usa `Sector_Climatico`), `Silver.Dim_Geografia = 48,336` nodos (`44,127` vigentes) y **`16` módulos/submódulos multivariedad** sin duplicar nodos.
+- **P6 (Pronóstico vs Cosecha Real):** sobre `n = 213` módulo-semanas (`6,299,987.2 kg` reales vs `4,129,209.8 kg` proyectados en `Silver.Fact_Proyecciones`, `28` obs. con cosecha `≤ 0` excluidas): `WAPE = 61.30%`, `MAPE = 89.65%`, `MAE = 18,130.19 kg`, `RMSE = 37,710.34 kg`, `Sesgo = -34.46%` (con nota técnica sobre `ALTO-15` en `Fact_Censo_Plantas` multianual; en el experimento controlado de campaña `25/26` con `PPP=1`, el sesgo acumulado fue `+5.43%`).
+
+Para re-ejecutar y verificar en SSMS (clic derecho → *Save Results As CSV*):
 
 ```sql
 -- =========================================================================
@@ -109,8 +113,13 @@ ORDER BY p.Anio, p.Semana_ISO;
 
 ---
 
-### 2. ¿Existe `Silver.Fact_Proyecciones` en la base nueva? (OE6 y Acción 7)
-Ejecuta estas 4 líneas en tu base recargada para confirmarlo al revisor:
+### 2. ¿Existe `Silver.Fact_Proyecciones` en la base nueva? (OE6 y Acción 7) ✅ CONFIRMADO
+- **Resultado verificado en vivo sobre la base recargada (`CUBOX\MSSQLSERVER01 / ACP_DataWarehose_Proyecciones`):**
+  - `OBJECT_ID('Silver.Fact_Proyecciones', 'U') = 882102183` (**SÍ EXISTE**).
+  - **`ID_Escenario = 4` (Base Six-Week): `4,998` filas persistidas**, rango `ID_Tiempo` **`20250808` – `20260102`**, enlazadas `100.00%` a `Silver.Dim_Geografia` (`0` huérfanos).
+  - **Dictamen OE6 / Acción 7:** `Silver.Fact_Proyecciones` existe y tiene datos reales; OE6 queda como **Cumplido parcialmente** (motor operativo en `0.5–1.1 s`, peso de baya en `11.68%` MAPE `< 12%`, sesgo de volumen `+5.43%` en campaña `25/26` calibrada y `WAPE = 61.30%` / `Sesgo = -34.46%` en la corrida multianual recargada; pendiente cierre de filtro de censo `ALTO-15` y calibración semanal `W1–W6` para alcanzar `< 12%` semanal).
+
+Consulta de verificación rápida en SSMS:
 
 ```sql
 SELECT OBJECT_ID('Silver.Fact_Proyecciones', 'U') AS Existe_Tabla;
@@ -118,11 +127,6 @@ SELECT ID_Escenario, COUNT(*) AS Filas, MIN(ID_Tiempo) AS Desde, MAX(ID_Tiempo) 
 FROM Silver.Fact_Proyecciones
 GROUP BY ID_Escenario;
 ```
-
-**Cómo responder al revisor según el resultado:**
-- **Si devuelve filas en `ID_Escenario = 4` (Base Six-Week):** Confirmas que `Silver.Fact_Proyecciones` **sí existe y tiene proyecciones persistidas**, y reportas el cruce semanal real de `P6` (WAPE y sesgo) aclarando la granularidad (cruce semanal agregado cuando la geografía de proyección y la de SAP operan en distintos niveles de detalle).
-- **Si la tabla existe pero está con `0` filas:** Puedes ejecutar el motor Six-Week una vez desde el portal (`/proyecciones` → paso 4) o reportar honestamente en OE6 que el motor está validado en código/pruebas, quedando pendiente la carga operativa de proyecciones sobre la nueva base (cumplimiento parcial de OE6).
-- *(Solo referencia del equipo local: en la base de desarrollo de esta máquina `Silver.Fact_Proyecciones` sí existe con `5,378` filas en `ID_Escenario = 4`, rango `20260306`–`20260630`, pero debes usar el dato de tu base recargada).*
 
 ---
 
@@ -149,12 +153,13 @@ Según el historial real de commits del repositorio `ProYEcto-DWH-Tes` (puedes c
 - **Recomendación: SÍ, confirmar la frase con una nota aclaratoria breve si alguien revisa SSMS.**
 - **Sustento técnico exacto:**
   - El motor ETL (`ETL/bronce/rutas.py`, diccionario `RUTAS`) define exactamente **23 tablas/fuentes activas de staging en capa Bronce**.
-  - *(Nota por si el revisor cuenta objetos físicos en SSMS:* en el esquema `Bronce` pueden aparecer 2 tablas históricas/auxiliares adicionales —`Dashboard` y `Fenologia`— fuera del diccionario operativo de 23 fuentes. Conviene redactarlo como: **"el diagnóstico encontró 17 tablas de staging y la implementación consolidó 23 fuentes operativas en capa Bronce"**).*
+  - *(Nota por si el revisor cuenta objetos físicos en SSMS:* en el esquema `Bronce` de la base recargada existen físicamente **24 tablas**: `22` correspondientes a `RUTAS` + `2` tablas históricas/auxiliares heredadas —`Bronce.Cosecha_SAP` y `Bronce.Fenologia`—, mientras la fuente 23 `Reporte_Clima` está declarada en `RUTAS` sin tabla física aún. Conviene redactarlo como: **"el diagnóstico encontró 17 tablas de staging y la implementación consolidó 23 fuentes operativas en capa Bronce"**).*
 
 ### 6. Vistas Gold y tablero de Power BI: ¿volver a crearlas o dejarlas como pendientes?
+- **Estado actual verificado en la base recargada:** **`0` vistas** en los esquemas `Gold` y `PowerBI` (`GOLD_HABILITADO = false`).
 - **Recomendación:**
-  - **Vistas Gold (`Gold.Mart_*`):** **Verificar primero en tu base recargada** con la consulta de abajo — en el proyecto ya están versionadas en `ETL/sql_migrations/fase68_gold_marts_a_vistas.sql` y `fase70_consolidar_vistas_gold.sql` (**14 vistas `Gold.Mart_*`**). Si faltaran, se recrean en segundos ejecutando `fase68` y `fase70`, así que **NO conviene dejarlas como pendientes**; déjalas **implementadas**.
-  - **Tablero de Power BI (`.pbix` / vistas `PowerBI.vw_*`):** **Dejarlo como pendiente / trabajo futuro** (o validar solo si vas a abrir y actualizar el `.pbix` contra tu base recargada). En la inspección local, varias vistas legacy `PowerBI.vw_*` referencian columnas renombradas en fases posteriores; si no vas a reconstruir el `.pbix`, es mucho más sólido y honesto declarar la capa **Gold** lista y el **tablero Power BI** como integración pendiente (ya cubierta operativamente por el portal web).
+  - **Vistas Gold (`Gold.Mart_*`):** Si decides presentarlas como implementadas, ya están versionadas en `ETL/sql_migrations/fase68_gold_marts_a_vistas.sql` y `fase70_consolidar_vistas_gold.sql` (**14 vistas `Gold.Mart_*`**) y se recrean en segundos; de lo contrario, mantenerlas como deshabilitadas/pendientes.
+  - **Tablero de Power BI (`.pbix` / vistas `PowerBI.vw_*`):** **Dejarlo como pendiente / trabajo futuro** (ya cubierto operativamente por el portal web React + módulo Analytics ECharts). En la inspección local, varias vistas legacy `PowerBI.vw_*` referencian columnas renombradas en fases posteriores; si no vas a reconstruir el `.pbix`, es mucho más sólido y honesto declararlo como integración pendiente.
 
 ```sql
 -- Verificar vistas Gold existentes en tu base recargada
@@ -221,8 +226,8 @@ erDiagram
     Dim_Estado_Workflow ||--o{ Fact_Proyecciones : "ID_Workflow"
 ```
 
-#### B. Script T-SQL para exportar el Diccionario de Datos completo desde SSMS (Anexo)
-Ejecuta esto en tu base recargada y guarda el resultado como CSV/Excel para el anexo:
+#### B. Diccionario de Datos completo exportado (`Anexo_Diccionario_Datos.csv` — `1,049` columnas) ✅ EXPORTADO
+Ya fue exportado directamente desde la base recargada en `C:\Users\CUBITOX\Music\anexo\Anexo_Diccionario_Datos.csv` (`1,049` columnas con tipos de dato, nulabilidad, PK y FK). Se conserva el script T-SQL reproducible abajo:
 
 ```sql
 SELECT
