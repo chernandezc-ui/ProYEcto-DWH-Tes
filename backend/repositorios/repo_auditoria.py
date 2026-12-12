@@ -322,9 +322,9 @@ def resumen_bitacora(ventana_dias: int) -> dict:
                 text("""
                     SELECT
                         COUNT(*)                                                        AS total,
-                        SUM(CASE WHEN Estado_Proceso = 'OK'         THEN 1 ELSE 0 END) AS ok,
-                        SUM(CASE WHEN Estado_Proceso = 'ERROR'      THEN 1 ELSE 0 END) AS errores,
-                        SUM(CASE WHEN Estado_Proceso = 'EN_PROCESO' THEN 1 ELSE 0 END) AS en_proceso,
+                        SUM(CASE WHEN Estado_Proceso = 'OK'                                  THEN 1 ELSE 0 END) AS ok,
+                        SUM(CASE WHEN Estado_Proceso IN ('ERROR', 'TIMEOUT', 'CB_CRITICO')   THEN 1 ELSE 0 END) AS errores,
+                        SUM(CASE WHEN Estado_Proceso = 'EN_PROCESO'                          THEN 1 ELSE 0 END) AS en_proceso,
                         COALESCE(SUM(Filas_Insertadas), 0)                              AS filas_ok,
                         COALESCE(SUM(Filas_Rechazadas), 0)                              AS filas_rechazadas
                     FROM Auditoria.Log_Carga WITH (NOLOCK)
@@ -358,6 +358,58 @@ def resumen_bitacora(ventana_dias: int) -> dict:
             "filas_rechazadas": 0,
             "tasa_exito_pct":   0.0,
         }
+
+
+def serie_diaria_bitacora(
+    dias: int = 14,
+    tabla_destino: str | None = None,
+) -> list[dict]:
+    """
+    Serie diaria agregada en SQL Server de Auditoria.Log_Carga para los últimos `dias` días.
+    Cuenta OK en `ok`; ERROR, TIMEOUT y CB_CRITICO en `errores`; el resto en `otros`.
+    """
+    dias = max(1, min(dias, 90))
+    tabla_limpia = (tabla_destino or "").strip() or None
+    tabla_like = f"%{tabla_limpia}%" if tabla_limpia else None
+
+    try:
+        with obtener_engine().connect() as con:
+            filas = con.execute(
+                text("""
+                    SELECT
+                        CONVERT(VARCHAR(10), CAST(Fecha_Inicio AS DATE), 23)                                  AS fecha,
+                        SUM(CASE WHEN Estado_Proceso = 'OK' THEN 1 ELSE 0 END)                                AS ok,
+                        SUM(CASE WHEN Estado_Proceso IN ('ERROR', 'TIMEOUT', 'CB_CRITICO') THEN 1 ELSE 0 END) AS errores,
+                        SUM(CASE WHEN Estado_Proceso NOT IN ('OK', 'ERROR', 'TIMEOUT', 'CB_CRITICO')
+                                   OR Estado_Proceso IS NULL THEN 1 ELSE 0 END)                               AS otros,
+                        COUNT(*)                                                                              AS total,
+                        COALESCE(SUM(Filas_Insertadas), 0)                                                    AS filas_insertadas,
+                        COALESCE(SUM(Filas_Rechazadas), 0)                                                    AS filas_rechazadas
+                    FROM Auditoria.Log_Carga WITH (NOLOCK)
+                    WHERE Fecha_Inicio >= DATEADD(DAY, -:dias, CAST(GETDATE() AS DATE))
+                      AND (:tabla_like IS NULL OR Tabla_Destino LIKE :tabla_like)
+                    GROUP BY CAST(Fecha_Inicio AS DATE)
+                    ORDER BY CAST(Fecha_Inicio AS DATE) ASC
+                    OPTION (MAXDOP 1, MAX_GRANT_PERCENT = 5)
+                """),
+                {"dias": dias, "tabla_like": tabla_like},
+            ).fetchall()
+            resultado: list[dict] = []
+            for fila in filas:
+                d = dict(fila._mapping)
+                resultado.append({
+                    "fecha":            str(d["fecha"]),
+                    "ok":               int(d.get("ok") or 0),
+                    "errores":          int(d.get("errores") or 0),
+                    "otros":            int(d.get("otros") or 0),
+                    "total":            int(d.get("total") or 0),
+                    "filas_insertadas": int(d.get("filas_insertadas") or 0),
+                    "filas_rechazadas": int(d.get("filas_rechazadas") or 0),
+                })
+            return resultado
+    except SQLAlchemyError:
+        log.exception("Error al obtener serie diaria de bitácora")
+        return []
 
 
 # ── Compatibilidad legacy (uso interno por servicio_auditoria) ─────────────────

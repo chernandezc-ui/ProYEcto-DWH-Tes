@@ -64,3 +64,15 @@ async def obtener_detalle_log(id_log: int) -> dict | None:
 async def obtener_resumen_bitacora(ventana_dias: int) -> dict:
     """KPIs agregados de la ventana."""
     return await asyncio.to_thread(repo.resumen_bitacora, ventana_dias)
+
+
+async def obtener_serie_diaria_bitacora(
+    dias: int = 14,
+    tabla_destino: str | None = None,
+) -> list[dict]:
+    """Serie diaria agregada de corridas en Auditoria.Log_Carga."""
+    return await asyncio.to_thread(
+        repo.serie_diaria_bitacora,
+        dias=dias,
+        tabla_destino=tabla_destino,
+    )

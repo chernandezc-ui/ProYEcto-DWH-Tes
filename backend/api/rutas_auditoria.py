@@ -7,8 +7,9 @@ Endpoints:
     GET /v1/auditoria/log-carga             Historial plano (legacy, lista TOP N)
     GET /v1/auditoria/log-carga/{tabla}     Último estado de una tabla (legacy)
     GET /v1/auditoria/bitacora              Listado paginado con filtros (v2)
-    GET /v1/auditoria/bitacora/{id_log}     Detalle individual por ID
     GET /v1/auditoria/bitacora/resumen      KPIs agregados por ventana
+    GET /v1/auditoria/bitacora/serie-diaria Serie diaria agregada por fecha
+    GET /v1/auditoria/bitacora/{id_log}     Detalle individual por ID
 
 Seguridad: viewer+ en todos los endpoints.
 """
@@ -35,12 +36,13 @@ from servicios.servicio_auditoria import (
     obtener_historial,
     obtener_pagina_bitacora,
     obtener_resumen_bitacora,
+    obtener_serie_diaria_bitacora,
     obtener_ultimo_estado_tabla,
 )
 
 enrutador_auditoria = APIRouter(prefix="/v1/auditoria", tags=["Auditoría"])
 
-_ESTADOS_VALIDOS = {"OK", "ERROR", "EN_PROCESO", "SKIPPED", "TIMEOUT"}
+_ESTADOS_VALIDOS = {"OK", "ERROR", "EN_PROCESO", "SKIPPED", "TIMEOUT", "CB_CRITICO", "CB_ALERTA"}
 
 
 # ── Legacy (consumido por portal Streamlit) ───────────────────────────────────
@@ -126,6 +128,27 @@ async def resumen_bitacora(
 ) -> RespuestaResumenBitacora:
     datos = await obtener_resumen_bitacora(ventana_dias)
     return RespuestaResumenBitacora(**datos)
+
+
+@enrutador_auditoria.get(
+    "/bitacora/serie-diaria",
+    summary="Serie diaria agregada de bitácora",
+    description=(
+        "Agregación diaria server-side de Auditoria.Log_Carga (ok, errores, otros, total, "
+        "filas_insertadas, filas_rechazadas) para los últimos N días, opcionalmente filtrada por tabla."
+    ),
+    dependencies=[Depends(require_rol("viewer"))],
+)
+async def serie_diaria_bitacora(
+    dias:          Annotated[int, Query(ge=1, le=90, description="Ventana en días (1 a 90).")] = 14,
+    tabla_destino: Annotated[str | None, Query(description="Subcadena del nombre de tabla (LIKE).", max_length=120)] = None,
+) -> dict:
+    serie = await obtener_serie_diaria_bitacora(dias=dias, tabla_destino=tabla_destino)
+    return {
+        "dias": dias,
+        "tabla_destino": tabla_destino,
+        "serie": serie,
+    }
 
 
 @enrutador_auditoria.get(
