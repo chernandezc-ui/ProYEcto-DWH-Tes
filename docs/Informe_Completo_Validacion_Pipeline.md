@@ -8,10 +8,10 @@
 | --- | --- |
 | **Sistema evaluado** | Plataforma Data Warehouse Medallion ACP (Pipeline ETL Python + API FastAPI + Runner de Control Plane + Portal Web de Gobierno MDM + Orquestador Desktop `ACP-Launcher`) |
 | **Fecha de ejecución** | `2026-12-10` al `2026-12-11` |
-| **Repositorios y commits verificados** | Backend / ETL / Runner: `ProYEcto-DWH-Tes` (`main @ d2ad45e` + alineación final de informe) · Frontend Portal: `acp-control-web` (`main @ 0e8c4a1`) · Launcher Nativo Rust: `acp-launcher` conectado a ambas rutas |
-| **Motor de Base de Datos** | Microsoft SQL Server 2022 local (`ACP_DataWarehose_Proyecciones`), migraciones operativas `fase71` (`RCSI = True`), `fase72`, `fase74` y `fase75` aplicadas y verificadas · Base **recargada íntegramente desde cero** sin duplicados (`3,613,114` filas Silver en 11 tablas de hechos) |
+| **Repositorios y commits verificados** | Backend / ETL / Runner: `ProYEcto-DWH-Tes` (`main @ cf35963` + consolidación final Gold y costos) · Frontend Portal: `acp-control-web` (`main @ 0e8c4a1`) · Launcher Nativo Rust: `acp-launcher` conectado a ambas rutas |
+| **Motor de Base de Datos** | Microsoft SQL Server 2022 local (`ACP_DataWarehose_Proyecciones`), migraciones operativas `fase70` (`14` vistas `Gold.Mart_*` recreadas y verificadas), `fase71` (`RCSI = True`), `fase72`, `fase74` y `fase75` aplicadas · Base **recargada íntegramente desde cero** sin duplicados (`3,613,114` filas Silver en 11 tablas de hechos) |
 | **Estado del Control Plane en vivo** | `GET /health` → HTTP `200` (`base_datos.conectado = True`, `RCSI = True`) · `GET /health/ready/runner` → HTTP `200` (`estado = libre`, `worker.vivo = True`, heartbeat activo en `Control.Runner_Heartbeat`) · Portal web activo en `:3000` |
-| **Repositorio de anexos reproducibles** | `C:\Users\CUBITOX\Music\anexo\` (scripts `.sql` optimizados para SSMS, runners `.py`, tablas `.csv`, diccionario de datos `1,049` columnas, 5 figuras PNG HD `2x` regeneradas desde la base recargada y reportes `.md`) |
+| **Repositorio de anexos reproducibles** | `C:\Users\CUBITOX\Music\anexo\` (scripts `.sql` optimizados para SSMS, runners `.py`, tablas `.csv`, diccionario de datos `1,415` columnas incluyendo las 14 vistas Gold, 5 figuras PNG HD `2x` regeneradas desde la base recargada y reportes `.md`) |
 
 ---
 
@@ -35,7 +35,7 @@ Siguiendo buenas prácticas de investigación aplicada en ingeniería de datos:
 
 ### 2.1 Inventario completo de tablas por capa del Data Warehouse (Base Recargada E2E)
 
-Tras la reconstrucción íntegra desde cero, la ingesta histórica `2021–2026` y la re-ejecución de `P1`, `P2`, `P3`, `P4` y `P6`, la base de datos `ACP_DataWarehose_Proyecciones` alberga **80 tablas base operativas** (más `2` vistas internas en `Control`) distribuidas en los esquemas `Bronce` (`24`), `Silver` (`35`), `MDM` (`9`), `Control` (`7`), `Auditoria` (`3`), `Config` (`2`), `Seguridad` (`1`), `Admin` (`1`) y `dbo` (`1`).
+Tras la reconstrucción íntegra desde cero, la ingesta histórica `2021–2026`, la recreación de la capa analítica Gold (`fase70`) y la re-ejecución de `P1`, `P2`, `P3`, `P4` y `P6`, la base de datos `ACP_DataWarehose_Proyecciones` alberga **80 tablas base operativas** y **16 vistas** (`14` vistas analíticas `Gold.Mart_*` + `2` vistas internas en `Control`) distribuidas en los esquemas `Bronce` (`24` tablas), `Silver` (`35` tablas), `Gold` (`14` vistas), `MDM` (`9`), `Control` (`7` tablas + `2` vistas), `Auditoria` (`3`), `Config` (`2`), `Seguridad` (`1`), `Admin` (`1`) y `dbo` (`1`).
 
 #### Capa Bronce (Staging crudo — 23 fuentes operativas en `RUTAS` / 24 tablas físicas)
 El motor ETL (`ETL/bronce/rutas.py`, diccionario `RUTAS`) consolida exactamente **23 fuentes operativas de staging en capa Bronce** (frente a las 17 identificadas en el diagnóstico inicial) que conservan el dato tal como llega de los reportes Excel de campo (`*_Raw`, `Nombre_Archivo`, `Fecha_Sistema` y `Estado_Carga`). En SQL Server aparecen físicamente `24` tablas en el esquema `Bronce` (`22` correspondientes a `RUTAS` + `2` tablas históricas/auxiliares heredadas: `Bronce.Cosecha_SAP` y `Bronce.Fenologia`, mientras que la fuente 23 `Reporte_Clima` se declara en `RUTAS` sin tabla física aún). Actualmente **10 tablas Bronce tienen datos reales cargados desde cero** por un total acumulado de **`1,622,627` registros**:
@@ -61,6 +61,7 @@ La capa analítica depurada cuenta con **`3,613,114` registros en 11 tablas de h
 - **Tablas de Hechos pobladas (11 facts):** `Fact_Conteo_Fenologico` (`2,837,778`), `Fact_Tasa_Crecimiento_Brotes` (`242,947`), `Fact_Ciclos_Fenologicos` (`212,735`), `Fact_Cosecha_SAP` (`157,806`), `Fact_Telemetria_Clima` (`87,056`, enlazada a `Sector_Climatico`), `Fact_Floracion` (`33,289`), `Fact_Censo_Plantas` (`19,413`), `Fact_Evaluacion_Pesos` (`9,834`), `Fact_Ciclo_Poda` (`5,088`), `Fact_Proyecciones` (**`4,998`**, persistidas en `ID_Escenario = 4`, rango `20250808`–`20260102`) y `Fact_Peladas` (`2,170`).
 - **Dimensiones maestras clave:** `Dim_Geografia` (`48,336` nodos con soporte SCD Tipo 2, `44,127` vigentes), `Dim_Tiempo` (`5,544` días), `Dim_Personal` (`232` evaluadores), `Dim_Variedad` (`120` variedades), `Dim_Valvula_Catalogo` (`106`), `Dim_Cama_Catalogo` (`102`), `Dim_Turno_Catalogo` (`27`), `Bridge_Modulo_Campana` (`25`), `Dim_Modulo_Catalogo` (`24`), `Dim_Actividad_Operativa` (`12`), `Dim_Campana` (`12`), `Dim_Cinta` (`12`), `Dim_Estado_Fenologico` (`10`), `Dim_Sector_Catalogo` (`8`), `Dim_Escenario_Proyeccion` (`7`), `Dim_Estado_Workflow` (`5`), `Dim_Estado_Planta` (`4`), `Dim_Condicion_Cultivo` (`2`) y `Dim_Fundo_Catalogo` (`2`).
 - **Gobierno MDM, Configuración y Control Plane:** `MDM.Cuarentena` (`138,342`), `MDM.Catalogo_Geografia` (`8,463`), `MDM.Diccionario_Homologacion` (`982`), `MDM.Catalogo_Variedades` (`18`), `MDM.Regla_Modulo_Raw` (`14`), `MDM.Parametros_Validacion` (`4`), `MDM.Regla_Modulo_Turno_SubModulo` (`4`), `Config.Parametros_Pipeline` (`56`), `Config.Reglas_Validacion` (`5`), `Auditoria.Log_Carga` (`142`), `Auditoria.Log_Acceso` (`31`), `Control.Runner_Heartbeat` (`1` worker activo).
+- **Capa Gold (Capa de Consumo — `14` vistas `Gold.Mart_*` verificadas en vivo):** recreadas y validadas con `fase70_consolidar_vistas_gold.sql` (`10` devolviendo datos reales: `Mart_Censo_Plantas`, `Mart_Ciclo_Poda`, `Mart_Clima`, `Mart_Cosecha`, `Mart_Fenologia`, `Mart_Maduracion`, `Mart_Peladas`, `Mart_Pesos_Calibres`, `Mart_Proyecciones`, `Mart_Tasa_Crecimiento`; y `4` listas para tablas futuras: `Mart_Administrativo`, `Mart_Evaluacion_Vegetativa`, `Mart_Fisiologia`, `Mart_Induccion_Floral`). El esquema `PowerBI` se mantiene vacío (`0` vistas) al quedar el tablero `.pbix` declarado como trabajo futuro, cubierto operativamente por el Portal Web React + Analytics ECharts.
 
 ### 2.2 Reconciliación contable en dos niveles (tratamiento técnico del Unpivot 1:N)
 
@@ -321,7 +322,7 @@ El componente automático del sistema ya fue cronometrado con precisión real du
 | **PF-07** | Visión | Mapa nítido de cosecha | Imagen real de WhatsApp | JSON con válvulas y estados | Módulo externo fuera de este repositorio | **Pendiente** | OE5 |
 | **PF-08** | Visión | Mapa borroso | Imagen de baja calidad | Marcado para revisión manual | Módulo externo fuera de este repositorio | **Pendiente** | OE5 |
 | **PF-09** | Six-Week | Ajuste de analista conservando versiones previas | `POST /api/v1/proyecciones/simular` (`márgenes 0.95 / 1.05`) y `POST /ejecutar` | Simula escenario en memoria sin sobrescribir persistencia; `/ejecutar` persiste nuevas versiones | `POST /simular` HTTP `200` con `Fact_Proyecciones` intacta; `POST /ejecutar` HTTP `200` (`0.50–1.11 s`) acumulando **`4,998` filas** vigentes en `Silver.Fact_Proyecciones` (`ID_Escenario = 4`) | **Sí** | `/api/v1/proyecciones/simular` y `/ejecutar` |
-| **PF-10** | Power BI | Actualización de tablero con última semana y MAPE | Vistas Gold + Power BI Desktop | Muestra última semana y métricas de precisión | Vistas `Gold`/`PowerBI` fueron eliminadas en limpieza previa (`0` vistas actuales); requiere recrear vistas Gold y refrescar tablero | **Pendiente** | OE6 / Power BI |
+| **PF-10** | Capa Gold / Power BI | Disponibilidad de vistas Gold y actualización de tablero | `14` vistas `Gold.Mart_*` + Power BI Desktop (`.pbix`) | Vistas Gold consultables + refresco en Power BI | **`14/14` vistas `Gold.Mart_*` recreadas y verificadas en SQL Server (`10` con datos reales)**; tablero `.pbix` de Power BI declarado **Pendiente / trabajo futuro** (cubierto operativamente por el Portal Web React + Analytics ECharts) | **Parcial (Gold Sí / .pbix Pendiente)** | `fase70_consolidar_vistas_gold.sql` + Sec. 15.1 |
 
 ### Hallazgo operativo adicional resuelto (Concurrencia RCSI)
 Durante la carga de Fase 3 se detectó inicialmente que la base de datos local operaba con `is_read_committed_snapshot_on = False`. Como parte de la remediación P0 de la Sección 14.4, **se aplicó `READ_COMMITTED_SNAPSHOT ON`** en SQL Server (`is_read_committed_snapshot_on = True` verificado en vivo), eliminando bloqueos lector-escritor entre el Runner ETL y las consultas del Portal Web.
@@ -375,52 +376,53 @@ Plantilla estandarizada (escala Likert `1` = Muy deficiente a `5` = Excelente) l
 
 - **Script reproducible editable:** `calculo_beneficio_economico.py` (`resultados_beneficio_economico.md`)
 
-### 12.1 Marco metodológico (respuesta directa a las observaciones del revisor)
+### 12.1 Marco metodológico (respuesta directa a las observaciones del revisor — Tabla 27 ajustada)
 1. **Naturaleza del beneficio:** Los montos calculados corresponden a **valorización económica del tiempo laboral liberado** (costo de oportunidad productivo del equipo al reasignar horas de limpieza manual hacia análisis agronómico), **no** a una reducción directa de planilla en efectivo, salvo que se supriman horas extra o contratos temporales.
-2. **Separación estricta de costos iniciales:**
+2. **Separación estricta de costos iniciales (con retiro confirmado de `48 h` de lectura de mapas OE5 de Tabla 27):**
    - **Escenario A — Solo desembolso adicional de efectivo:** `S/ 2,369.06 − S/ 281.25` *(se excluye la depreciación de laptop, que es un gasto contable no monetario)* = **`S/ 2,087.81`**.
-   - **Escenario B — Costo económico total (incluyendo mano de obra interna):** `S/ 2,369.06 + S/ 13,128.00` = **`S/ 15,497.06`**.
-3. **Mantenimiento anual:** `48 h/año × S/ 25.00/h = S/ 1,200.00/año` (`S/ 3,600.00` en 3 años).
+   - **Escenario B — Costo económico total (incluyendo mano de obra interna ajustada sin OE5):** `S/ 2,369.06 + S/ 11,928.00` *(retirando `48 h × S/ 25.00/h = S/ 1,200.00` de lectura de mapas de los `S/ 13,128.00` originales)* = **`S/ 14,297.06`**.
+3. **Coherencia estricta costo–beneficio:** Al excluir del costo las `48 h` de lectura de mapas (OE5 pendiente), se excluye también del beneficio base el ahorro estimado de mapas (`105 h/año`, `S/ 2,100.00/año`), evaluando únicamente las **dos tareas 100% implementadas y verificadas** en el sistema actual.
+4. **Mantenimiento anual:** `48 h/año × S/ 25.00/h = S/ 1,200.00/año` (`S/ 3,600.00` en 3 años).
 
-### 12.2 Estructura de cálculo de horas ahorradas (parámetros precargados — reemplazar con Prueba 7)
+### 12.2 Estructura de cálculo de horas ahorradas (módulos implementados — reemplazar con Prueba 7)
 
-| Tarea operativa | Cargo | Antes (h/sem) | Después (h/sem) | Semanas/año | Horas ahorradas/año | Tarifa (S/./h) | Valorización anual (S/.) |
+| Tarea operativa (implementada) | Cargo | Antes (h/sem) | Después (h/sem) | Semanas/año | Horas ahorradas/año | Tarifa (S/./h) | Valorización anual (S/.) |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Limpieza manual de datos semanales | Asistente de Campo / Datos | 8.00 | 0.50 | 40 | 300.0 | 20.00 | 6,000.00 |
 | Consolidación y ajuste de proyección | Analista de Proyecciones | 6.00 | 1.00 | 30 | 150.0 | 30.00 | 4,500.00 |
-| Lectura manual de mapas de cosecha | Asistente de Campo | 4.00 | 0.50 | 30 | 105.0 | 20.00 | 2,100.00 |
-| **Total anual** | — | — | — | — | **555.0 h/año** | — | **S/ 12,600.00** |
+| **Total anual (alcance implementado)** | — | — | — | — | **450.0 h/año** | — | **S/ 10,500.00** |
 
-- **Beneficio bruto anual (`B`):** `S/ 12,600.00` · **Mantenimiento anual:** `S/ 1,200.00` · **Beneficio neto anual:** `S/ 11,400.00`.
+- **Beneficio bruto anual (`B`):** `S/ 10,500.00` · **Mantenimiento anual:** `S/ 1,200.00` · **Beneficio neto anual:** `S/ 9,300.00`.
+- *(Potencial adicional futuro: si en una Fase 2 se integra el módulo de visión computacional OE5 para mapas de cosecha, se sumarían ~`105.0 h/año` [`S/ 2,100.00/año`], elevando el beneficio bruto anual a `S/ 12,600.00` y el B/C de Escenario B sobre `S/ 15,497.06` a `1.98`.)*
 
 ### 12.3 Relación Beneficio/Costo (B/C), Recuperación y VAN a 3 años
 
 | Escenario | Costo inicial (S/.) | Mantenimiento 3 años (S/.) | Beneficio bruto 3 años (S/.) | B/C (3 años) | Recuperación (meses) | VAN ref. 12% (S/.) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **A. Solo desembolso de efectivo** | 2,087.81 | 3,600.00 | 37,800.00 | **6.65** | **2.2** | 25,293.07 |
-| **B. Costo económico total** *(con mano de obra interna)* | 15,497.06 | 3,600.00 | 37,800.00 | **1.98** | **16.3** | 11,883.82 |
+| **A. Solo desembolso de efectivo** | 2,087.81 | 3,600.00 | 31,500.00 | **5.54** | **2.7** | 20,249.22 |
+| **B. Costo económico total** *(sin `48 h` mapas OE5)* | **14,297.06** | 3,600.00 | 31,500.00 | **1.76** | **18.4** | 8,039.97 |
 
 ### 12.4 Análisis de sensibilidad sobre el Escenario B (el más exigente)
 
 | Escenario de sensibilidad | Beneficio bruto anual (S/.) | Beneficio neto anual (S/.) | B/C Escenario B (3 años) | Recuperación (meses) | ¿Proyecto robusto (`B/C > 1`)? |
 | --- | ---: | ---: | ---: | ---: | :---: |
-| **−30% (pesimista extremo)** | 8,820.00 | 7,620.00 | **1.39** | 24.4 | **Sí (robusto)** |
-| **−15% (conservador)** | 10,710.00 | 9,510.00 | **1.68** | 19.6 | **Sí (robusto)** |
-| **0% (base)** | 12,600.00 | 11,400.00 | **1.98** | 16.3 | **Sí (robusto)** |
-| **+15% (optimista)** | 14,490.00 | 13,290.00 | **2.28** | 14.0 | **Sí (robusto)** |
+| **−30% (pesimista extremo)** | 7,350.00 | 6,150.00 | **1.23** | 27.9 | **Sí (robusto)** |
+| **−15% (conservador)** | 8,925.00 | 7,725.00 | **1.50** | 22.2 | **Sí (robusto)** |
+| **0% (base implementada)** | 10,500.00 | 9,300.00 | **1.76** | 18.4 | **Sí (robusto)** |
+| **+15% (optimista)** | 12,075.00 | 10,875.00 | **2.02** | 15.8 | **Sí (robusto)** |
 
-*Lectura económica clave:* incluso si el ahorro real de horas medido en campo fuese un **30% menor** que la línea base (por ejemplo, excluyendo temporalmente el ahorro de mapas de OE5), la relación **B/C del Escenario B permanece en `1.39 > 1.0`** y se recupera dentro de los 2 primeros años, demostrando alta robustez financiera.
+*Lectura económica clave:* aun excluyendo por completo el beneficio de mapas (OE5) y suponiendo un escenario **30% más pesimista** en el ahorro real de horas medido en campo, la relación **B/C del Escenario B permanece en `1.23 > 1.0`**, demostrando viabilidad y robustez financiera sobre lo realmente implementado.
 
-### 12.5 Flujo de caja neto proyectado a 3 años (Escenario B)
+### 12.5 Flujo de caja neto proyectado a 3 años (Escenario B — `S/ 14,297.06`)
 
 | Periodo | Inversión / Flujo neto (S/.) | Flujo acumulado (S/.) |
 | :---: | ---: | ---: |
-| **Año 0** | -15,497.06 | -15,497.06 |
-| **Año 1** | +11,400.00 | -4,097.06 |
-| **Año 2** | +11,400.00 | +7,302.94 |
-| **Año 3** | +11,400.00 | **+18,702.94** |
+| **Año 0** | -14,297.06 | -14,297.06 |
+| **Año 1** | +9,300.00 | -4,997.06 |
+| **Año 2** | +9,300.00 | +4,302.94 |
+| **Año 3** | +9,300.00 | **+13,602.94** |
 
-*(Al finalizar tus mediciones de Prueba 7, solo edita las 3 líneas de `TAREAS` en `calculo_beneficio_economico.py` y ejecútalo para actualizar automáticamente todas estas cifras con tus horas de campo.)*
+*(Al finalizar tus mediciones de Prueba 7, solo edita las 2 líneas de `TAREAS` en `calculo_beneficio_economico.py` y ejecútalo para actualizar automáticamente todas estas cifras con tus horas de campo.)*
 
 ---
 
@@ -449,7 +451,7 @@ Todos los archivos siguientes están listos para abrirse en SSMS (para tomar tus
 | `capturas/Fig3_Prueba3_Idempotencia.png` | Figura PNG HD (2x) | Captura regenerada desde base recargada para Prueba 3 (conteo estable de 11 facts = `3,613,114` y `0` duplicados) |
 | `capturas/Fig4_Prueba4_Integridad_Geografica.png` | Figura PNG HD (2x) | Captura regenerada desde base recargada para Prueba 4 (`100%` enlace geográfico en 10 facts = `3,526,058` y `16` módulos multivariedad) |
 | `capturas/Fig6_Prueba6_Error_Pronostico.png` | Figura PNG HD (2x) | Captura regenerada desde base recargada para Prueba 6 (`n = 213`, `6.30M kg` reales, `WAPE = 61.30%`, `Sesgo = -34.46%` + muestra semanal) |
-| `Anexo_Diccionario_Datos.csv` | CSV (`1,049` cols.) | Diccionario de datos completo exportado desde `INFORMATION_SCHEMA` + PK/FK de toda la base recargada (Punto 8 del revisor) |
+| `Anexo_Diccionario_Datos.csv` | CSV (`1,415` cols.) | Diccionario de datos completo exportado desde `INFORMATION_SCHEMA` + PK/FK de toda la base recargada, incluyendo las 14 vistas `Gold.Mart_*` (Punto 8 del revisor) |
 | `calculo_beneficio_economico.py` | Python | Calculadora editable de Escenarios A/B, sensibilidad y flujo a 3 años |
 | `P1_inventario_tablas.csv` | CSV | Anexo tabular de las 80 tablas de la base de datos |
 | `P2_variantes_variedad_bronce.csv` | CSV | Anexo tabular del Top 30 variantes sucias de variedad en Bronce |
@@ -521,19 +523,111 @@ Con posterioridad a la reconstrucción desde cero se ejecutó una **auditoría f
 
 ---
 
-## 15. Matriz de Alineación y Cierre para el Revisor de Tesis (Puntos 1 al 10)
+## 15. Matriz Consolidada de Cierre para el Revisor de Tesis (Puntos 1 al 10)
 
-Esta sección consolida la respuesta verificada para cada uno de los **10 puntos solicitados por el revisor**, diferenciando explícitamente lo que ya quedó resuelto con evidencia en la base recargada de las decisiones editoriales o insumos humanos pendientes:
+Esta sección consolida de manera autosuficiente las respuestas finales cerradas para los **10 puntos solicitados por el revisor**, incluyendo el inventario de las 14 vistas Gold recreadas, el diagrama ER, la descripción de Six-Week sin fórmulas y las fuentes corporativas oficiales:
 
-| # | Requerimiento del Revisor | Estado | Evidencia verificada / Acción recomendada |
+| # | Requerimiento del Revisor | Estado | Evidencia verificada / Cierre aplicado |
 | ---: | --- | :---: | --- |
-| **1** | Re-ejecutar `P1`, `P2`, `P4` y `P6` en la base recargada (Tablas 37–41 y Figuras 14–18) | **RESUELTO** | Ejecutados en vivo sobre la base recargada (`3,613,114` filas Silver en 11 facts); `resultados_fase1.md`, `P1_inventario_tablas.csv`, `P2_variantes_variedad_bronce.csv` y las 5 figuras PNG HD (`Fig1`–`Fig4`, `Fig6`) están 100% sincronizadas con este informe. |
-| **2** | Confirmar si `Silver.Fact_Proyecciones` existe en la base nueva (OE6 y Acción 7) | **RESUELTO** | **SÍ existe** (`OBJECT_ID = 882102183`) y tiene **`4,998` filas** persistidas en `ID_Escenario = 4` (rango `20250808`–`20260102`), enlazadas `100.00%` a `Dim_Geografia`. Cruce `P6` en vivo (`n = 213`, `6.30M kg` reales): `WAPE = 61.30%`, `MAPE = 89.65%`, `Sesgo = -34.46%` (ver diagnóstico `ALTO-15` en Sec. 7.2). |
-| **3** | Confirmar fechas reales del plan (Tablas 7 y 12) | **RESUELTO (Git) / Validar calendario académico** | Historial real en `ProYEcto-DWH-Tes`: inicio DWH/ETL/Backend `2026-11-04` (`3b86b45`), estabilización/Etapa 2/Six-Week `2026-11-05` a `2026-12-10`, revalidación E2E y fixes Red-Team P0 `2026-12-11` (`c86c789` → `d2ad45e`). Ajustar si hubo fase previa de diagnóstico antes del primer commit. |
-| **4** | ¿Quitar de la Tabla 27 las `48 h` de lectura de mapas? (`S/ 15,497.06 → S/ 14,297.06`) | **DECISIÓN SÍ/NO** | **Recomendación: SÍ quitarlas.** `Bronce.Cierre_Mapas_Cosecha` tiene `0` filas y OE5 está declarado pendiente; retirar esas `48 h` hace el presupuesto de **`S/ 14,297.06`** 100% consistente con lo realmente implementado. |
-| **5** | Confirmar frase: *"el diagnóstico encontró 17 tablas de staging y la implementación terminó con 23"* | **RESUELTO (con matiz)** | **SÍ, confirmada.** `ETL/bronce/rutas.py` (`RUTAS`) consolida exactamente **23 fuentes operativas en capa Bronce**. *(Matiz técnico para SSMS: existen `24` tablas físicas en `Bronce` por `2` tablas históricas/auxiliares heredadas —`Cosecha_SAP` y `Fenologia`— mientras `Reporte_Clima` está en `RUTAS` sin tabla física aún; redacción sugerida: "consolidó 23 fuentes operativas en capa Bronce".)* |
-| **6** | Vistas Gold y tablero Power BI: ¿recrear o dejar pendientes? | **DECISIÓN SÍ/NO** | **Estado actual verificado en BD: `0` vistas** en `Gold` y `PowerBI` (`GOLD_HABILITADO = false`). **Recomendación:** si deseas presentar Gold como *implementado*, ejecutar `fase68_gold_marts_a_vistas.sql` + `fase70_consolidar_vistas_gold.sql` (recrea las 14 vistas `Gold.Mart_*` en segundos); dejar el **tablero Power BI (`.pbix`) como pendiente / trabajo futuro** (ya cubierto operativamente por el Portal Web React + Analytics ECharts). |
-| **7** | Fichas del Anexo A llenadas por usuarios reales | **ACCIÓN HUMANA** | Requiere aplicar la plantilla de la Sección 10 a `3–5` usuarios reales de ACP (evaluador, encargado de campo, analista de proyecciones, asistente MDM) con observaciones reales. |
-| **8** | Diagrama Entidad-Relación y Diccionario de Datos | **RESUELTO** | Exportado **`Anexo_Diccionario_Datos.csv`** (`1,049` columnas con tipos, nulos, PK y FK de toda la base recargada) y diagrama ER en `docs/RESPUESTAS_REVISOR_TESIS.md` (complementable con captura de *Database Diagrams* en SSMS). |
-| **9** | Cómo calcula Six-Week la proyección en palabras (sin fórmulas) | **RESUELTO** | Redacción fiel a `backend/dominio/proyecciones.py` lista en `docs/RESPUESTAS_REVISOR_TESIS.md` (Sec. III.9): combina conteo fenológico, matriz de transición biológica semanal (`W1–W6`), plantas vivas censadas, porcentaje de plantas productivas (peladas), merma desde semana 3, peso promedio de baya con jerarquía de respaldo y márgenes pesimista/optimista. |
-| **10** | Fuente oficial para datos de la empresa (trabajadores y hectáreas de ACP) | **REFERENCIADO / Descargar PDF** | Referencias oficiales documentadas en `docs/RESPUESTAS_REVISOR_TESIS.md` (Sec. III.10): portal institucional `acpagro.com`, matriz `cfi.com.pe` (> `4,500 ha` totales, > `1,000 ha` arándano) y Memorias Anuales / Hechos de Importancia en **SMV** (`smv.gob.pe`) / **BVL** (`bvl.com.pe`) (> `14,000` trabajadores en pico). Descargar el PDF de la última Memoria Anual en SMV para cita APA con número de página. |
+| **1** | Re-ejecutar `P1`, `P2`, `P4` y `P6` en la base recargada (Tablas 37–41 y Figuras 14–18) | **CERRADO** | Ejecutados en vivo sobre la base recargada (`3,613,114` filas Silver en 11 facts); `resultados_fase1.md`, `P1_inventario_tablas.csv`, `P2_variantes_variedad_bronce.csv` y las 5 figuras PNG HD (`Fig1`–`Fig4`, `Fig6`) provienen exactamente de esta misma base. |
+| **2** | Confirmar si `Silver.Fact_Proyecciones` existe en la base nueva (OE6 y Acción 7) | **CERRADO** | **SÍ existe** (`OBJECT_ID = 882102183`) con **`4,998` filas** en `ID_Escenario = 4` (rango `20250808`–`20260102`), enlazadas `100.00%` a `Dim_Geografia`. Cruce `P6` en vivo (`n = 213`, `6.30M kg` reales): `WAPE = 61.30%`, `MAPE = 89.65%`, `Sesgo = -34.46%` (ver diagnóstico `ALTO-15` en Sec. 7.2). |
+| **3** | Confirmar fechas reales del plan (Tablas 7 y 12) | **CERRADO (Git)** | Historial real en `ProYEcto-DWH-Tes`: inicio DWH/ETL/Backend `2026-11-04` (`3b86b45`), estabilización/Etapa 2/Six-Week `2026-11-05` a `2026-12-10`, revalidación E2E, Red-Team P0 y cierre `2026-12-11` (`c86c789` → `main`). *(Ajustar solo si hubo etapa previa de diagnóstico antes del primer commit técnico.)* |
+| **4** | Quitar de la Tabla 27 las `48 h` de lectura de mapas (`S/ 15,497.06 → S/ 14,297.06`) | **CERRADO (SÍ)** | **Aprobado y aplicado en Sección 12 y `calculo_beneficio_economico.py`.** Costo total Escenario B baja a **`S/ 14,297.06`**; beneficio base implementado (sin OE5) = `450 h/año` (`S/ 10,500.00` bruto / `S/ 9,300.00` neto), **`B/C = 1.76`** (`18.4` meses, robusto incluso en `-30%` con `B/C = 1.23`). |
+| **5** | Confirmar frase: *"el diagnóstico encontró 17 tablas de staging y la implementación terminó con 23"* | **CERRADO (SÍ)** | **Confirmada.** `ETL/bronce/rutas.py` (`RUTAS`) consolida exactamente **23 fuentes operativas en capa Bronce**. *(Matiz técnico SSMS: existen `24` tablas físicas en `Bronce` por `2` tablas históricas heredadas —`Cosecha_SAP` y `Fenologia`— mientras `Reporte_Clima` está en `RUTAS` sin tabla física aún; redacción sugerida: "consolidó 23 fuentes operativas en capa Bronce".)* |
+| **6** | Vistas Gold y tablero Power BI | **CERRADO (Gold SÍ / Power BI Pendiente)** | **`14/14` vistas `Gold.Mart_*` recreadas y verificadas en SQL Server** con `fase70_consolidar_vistas_gold.sql` (ver Sec. 15.1); el **tablero Power BI (`.pbix`)** queda declarado como **pendiente / trabajo futuro** (ya cubierto operativamente por el Portal Web React + módulo Analytics ECharts). |
+| **7** | Fichas del Anexo A llenadas por usuarios reales | **ACCIÓN HUMANA** | Aplicar la plantilla de la Sección 10 a `3–5` usuarios reales de ACP (evaluador, encargado de campo, analista de proyecciones, asistente MDM) con fecha coherente y observaciones genuinas. |
+| **8** | Diagrama Entidad-Relación y Diccionario de Datos | **CERRADO** | Exportado **`Anexo_Diccionario_Datos.csv`** (`1,415` columnas con tipos, nulos, PK y FK incluyendo las 14 vistas Gold) y diagrama ER consolidado en la Sección 15.2 (complementable con captura de *Database Diagrams* en SSMS). |
+| **9** | Cómo calcula Six-Week la proyección en palabras (sin fórmulas) | **CERRADO** | Redacción completa y fiel a `backend/dominio/proyecciones.py` incluida en la Sección 15.3 lista para copiar al documento de tesis. |
+| **10** | Fuente oficial para datos de la empresa (trabajadores y hectáreas de ACP) | **CERRADO (Referencias)** | Fuentes oficiales documentadas en la Sección 15.4 (`acpagro.com`, `cfi.com.pe`, SMV/BVL). Solo descargar el PDF de la última Memoria Anual desde `smv.gob.pe` para cita APA con número de página. |
+
+### 15.1 Catálogo verificado de las 14 vistas `Gold.Mart_*` recreadas en SQL Server (`fase70`)
+Todas las vistas fueron recreadas mediante `ETL/sql_migrations/fase70_consolidar_vistas_gold.sql` (corrigiendo en el proceso el join de campaña en `Gold.Mart_Clima` —`m.ID_Campana = ca.ID_Campana`— y el atributo descriptivo `ep.Descripcion` en `Gold.Mart_Censo_Plantas`) y validadas con consulta real `SELECT TOP 1 *`:
+
+| # | Vista Gold | Tabla Silver base | Verificación en vivo |
+| ---: | --- | --- | :---: |
+| 1 | `Gold.Mart_Censo_Plantas` | `Silver.Fact_Censo_Plantas` (`19,413`) | **OK (con datos)** |
+| 2 | `Gold.Mart_Ciclo_Poda` | `Silver.Fact_Ciclo_Poda` (`5,088`) | **OK (con datos)** |
+| 3 | `Gold.Mart_Clima` | `Silver.Fact_Telemetria_Clima` (`87,056`) | **OK (con datos)** |
+| 4 | `Gold.Mart_Cosecha` | `Silver.Fact_Cosecha_SAP` (`157,806`) | **OK (con datos)** |
+| 5 | `Gold.Mart_Fenologia` | `Silver.Fact_Conteo_Fenologico` (`2,837,778`) | **OK (con datos)** |
+| 6 | `Gold.Mart_Maduracion` | `Silver.Fact_Ciclos_Fenologicos` (`212,735`) | **OK (con datos)** |
+| 7 | `Gold.Mart_Peladas` | `Silver.Fact_Peladas` (`2,170`) | **OK (con datos)** |
+| 8 | `Gold.Mart_Pesos_Calibres` | `Silver.Fact_Evaluacion_Pesos` (`9,834`) | **OK (con datos)** |
+| 9 | `Gold.Mart_Proyecciones` | `Silver.Fact_Proyecciones` (`4,998`) | **OK (con datos)** |
+| 10 | `Gold.Mart_Tasa_Crecimiento` | `Silver.Fact_Tasa_Crecimiento_Brotes` (`242,947`) | **OK (con datos)** |
+| 11 | `Gold.Mart_Administrativo` | `Silver.Fact_Tareo` (`0`) | **OK (lista / 0 filas)** |
+| 12 | `Gold.Mart_Evaluacion_Vegetativa` | `Silver.Fact_Evaluacion_Vegetativa` (`0`) | **OK (lista / 0 filas)** |
+| 13 | `Gold.Mart_Fisiologia` | `Silver.Fact_Fisiologia` (`0`) | **OK (lista / 0 filas)** |
+| 14 | `Gold.Mart_Induccion_Floral` | `Silver.Fact_Induccion_Floral` (`0`) | **OK (lista / 0 filas)** |
+
+### 15.2 Diagrama Entidad-Relación del núcleo Silver (Modelo Estrella / Constelación)
+Basado en las llaves foráneas reales del esquema `Silver` (complementado por `Anexo_Diccionario_Datos.csv` con `1,415` columnas):
+
+```mermaid
+erDiagram
+    Dim_Tiempo ||--o{ Fact_Conteo_Fenologico : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Ciclos_Fenologicos : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Evaluacion_Pesos : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Peladas : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Cosecha_SAP : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Proyecciones : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Censo_Plantas : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Tasa_Crecimiento_Brotes : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Floracion : "ID_Tiempo"
+    Dim_Tiempo ||--o{ Fact_Telemetria_Clima : "ID_Tiempo"
+
+    Dim_Geografia ||--o{ Fact_Conteo_Fenologico : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Ciclos_Fenologicos : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Evaluacion_Pesos : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Peladas : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Cosecha_SAP : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Proyecciones : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Censo_Plantas : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Tasa_Crecimiento_Brotes : "ID_Geografia"
+    Dim_Geografia ||--o{ Fact_Floracion : "ID_Geografia"
+
+    Dim_Variedad ||--o{ Fact_Conteo_Fenologico : "ID_Variedad"
+    Dim_Variedad ||--o{ Fact_Evaluacion_Pesos : "ID_Variedad"
+    Dim_Variedad ||--o{ Fact_Peladas : "ID_Variedad"
+    Dim_Variedad ||--o{ Fact_Cosecha_SAP : "ID_Variedad"
+    Dim_Variedad ||--o{ Fact_Proyecciones : "ID_Variedad"
+    Dim_Variedad ||--o{ Fact_Floracion : "ID_Variedad"
+
+    Dim_Campana ||--o{ Dim_Tiempo : "ID_Campana"
+    Dim_Campana ||--o{ Fact_Cosecha_SAP : "ID_Campana"
+    Dim_Campana ||--o{ Fact_Proyecciones : "ID_Campana"
+    Dim_Campana ||--o{ Bridge_Modulo_Campana : "ID_Campana"
+
+    Dim_Personal ||--o{ Fact_Conteo_Fenologico : "ID_Personal"
+    Dim_Personal ||--o{ Fact_Evaluacion_Pesos : "ID_Personal"
+    Dim_Personal ||--o{ Fact_Peladas : "ID_Personal"
+
+    Dim_Estado_Fenologico ||--o{ Fact_Conteo_Fenologico : "ID_Estado_Fenologico"
+    Dim_Estado_Fenologico ||--o{ Fact_Peladas : "ID_Estado_Fenologico"
+    Dim_Escenario_Proyeccion ||--o{ Fact_Proyecciones : "ID_Escenario"
+    Dim_Estado_Workflow ||--o{ Fact_Proyecciones : "ID_Estado_Workflow"
+```
+
+### 15.3 Explicación en palabras del cálculo Six-Week (sin fórmulas — lista para tesis)
+> El modelo **Six-Week** estima cuántos kilogramos de arándano se cosecharán en cada una de las próximas seis semanas a partir de una fecha de corte, combinando cuatro fuentes de datos de campo ya limpiadas en la capa Silver: el **conteo fenológico de frutos**, la evaluación de **plantas productivas (peladas)**, el **peso promedio de baya** y el **censo de plantas** por unidad geográfica y variedad.
+>
+> En primer lugar, el motor toma el conteo de campo registrado en cada unidad geográfica (fundo, módulo, turno y válvula) y agrupa los frutos según su etapa de maduración actual: desde fruto ya cosechable y maduro hasta crema, fase 2, fase 1, verde y baya pequeña. Como los frutos no maduran todos al mismo tiempo, el sistema aplica una **matriz de transición biológica** configurable que reparte qué proporción de cada estado fenológico alcanzará el punto de cosecha en la semana 1, semana 2 y así sucesivamente hasta la semana 6 (los frutos más avanzados se proyectan a las primeras semanas y los más verdes a las semanas finales).
+>
+> A continuación, el motor ajusta esa cantidad esperada de frutos por tres factores agronómicos: (a) el número de plantas vivas censadas en la unidad, (b) el porcentaje de plantas realmente productivas medido en la evaluación de peladas —el cual evoluciona ligeramente semana a semana según un ajuste biológico predefinido— y (c) un factor de merma o caída natural que reduce la fruta esperada a partir de la tercera semana para reflejar pérdidas propias del cultivo en campo.
+>
+> Con el número neto de frutos proyectados para cada semana, el sistema convierte los frutos en kilogramos utilizando el peso promedio de baya correspondiente a esa semana, módulo y variedad. Si no existe una medición exacta para esa semana y módulo, el motor busca de forma ordenada el promedio de la variedad en esa semana, la medición más reciente disponible del módulo, el promedio histórico de la variedad o, en último caso, un peso de respaldo estándar.
+>
+> Finalmente, además del escenario base, el sistema genera automáticamente un escenario pesimista y uno optimista aplicando márgenes porcentuales configurables sobre el volumen proyectado, y guarda los resultados semanalmente en la tabla de hechos de proyecciones para su comparación posterior contra la cosecha real registrada en SAP.
+
+### 15.4 Fuentes oficiales para datos corporativos de ACP y cronograma real (Tablas 7 y 12)
+| Dato corporativo | Cifra de referencia | Fuente oficial / pública para citar |
+| --- | --- | --- |
+| **Superficie agrícola total** | Más de **4,500 hectáreas** desarrolladas mediante irrigación privada entre los valles de Jequetepeque y Zaña (La Libertad / Lambayeque). | Portal institucional de **Agrícola Cerro Prieto S.A.** (https://www.acpagro.com) y portal de su matriz **Corporación Financiera de Inversiones (CFI)** (https://www.cfi.com.pe). |
+| **Cultivo de arándanos y expansión** | Operación agroexportadora de palta Hass, arándanos, uva de mesa y espárragos, con más de **1,000 hectáreas** en arándanos y recambio varietal. | Memorias Anuales y Hechos de Importancia en la **Superintendencia del Mercado de Valores (SMV)** (https://www.smv.gob.pe) / **Bolsa de Valores de Lima (BVL)** (https://www.bvl.com.pe); *Redagrícola* y *Agraria.pe*. |
+| **Fuerza laboral (trabajadores)** | Más de **14,000 trabajadores** formales en picos de campaña de cosecha y empaque (variable por estacionalidad). | Memoria Anual / Reporte de Sostenibilidad de ACP (descargar PDF oficial desde `smv.gob.pe` buscando *"Agrícola Cerro Prieto S.A."* para cita APA con página exacta). |
+
+| Hito real del proyecto (Git `ProYEcto-DWH-Tes`) | Fecha verificada | Evidencia principal |
+| --- | :---: | --- |
+| Inicio del proyecto y carga base DWH + ETL + Backend | `2026-11-04` | Commits `3b86b45` → `f66a7a1` |
+| Estabilización ETL, reglas en BD, runner, portal y Six-Week | `2026-11-05` a `2026-12-10` | Migraciones `fase17`–`fase75`, Etapa 2 y portal MDM |
+| Reconstrucción E2E desde cero, auditoría Red-Team P0, recreación de 14 vistas Gold y revalidación integral P1–P6 | `2026-12-11` | Commits `c86c789` → `main` (`Informe_Completo_Validacion_Pipeline.md`) |

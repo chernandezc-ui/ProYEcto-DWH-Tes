@@ -1,6 +1,6 @@
 # Respuestas y Guía Técnica para el Revisor de Tesis
 
-> **Actualización verificada sobre la base recargada (`2026-12-11`):** Todas las pruebas (`P1`, `P2`, `P3`, `P4` y `P6`), el diccionario de datos (`Anexo_Diccionario_Datos.csv`, `1,049` columnas) y las 5 figuras PNG HD (`Fig1`–`Fig4`, `Fig6`) **ya fueron re-ejecutadas directamente sobre la base de datos recargada** (`CUBOX\MSSQLSERVER01 / ACP_DataWarehose_Proyecciones`) y están 100% alineadas con [`docs/Informe_Completo_Validacion_Pipeline.md`](Informe_Completo_Validacion_Pipeline.md). Se conservan los scripts T-SQL abajo para reproducibilidad en SSMS.
+> **Actualización verificada sobre la base recargada (`2026-12-11`):** Todas las pruebas (`P1`, `P2`, `P3`, `P4` y `P6`), las **14 vistas `Gold.Mart_*`**, el ajuste económico a **`S/ 14,297.06`**, el diccionario de datos (`Anexo_Diccionario_Datos.csv`, `1,415` columnas) y las 5 figuras PNG HD (`Fig1`–`Fig4`, `Fig6`) **ya fueron ejecutadas y cerradas directamente sobre la base de datos recargada** (`CUBOX\MSSQLSERVER01 / ACP_DataWarehose_Proyecciones`) y están 100% consolidadas en [`docs/Informe_Completo_Validacion_Pipeline.md`](Informe_Completo_Validacion_Pipeline.md). Se conservan los scripts T-SQL abajo para reproducibilidad en SSMS.
 
 ---
 
@@ -145,9 +145,9 @@ Según el historial real de commits del repositorio `ProYEcto-DWH-Tes` (puedes c
 
 ## II. Decisiones rápidas (Sí / No)
 
-### 4. ¿Quitar de la Tabla 27 las 48 h de lectura de mapas? (Costo bajaría a S/ 14,297.06)
-- **Recomendación: SÍ, quitarlas** (salvo que tengas evidencia de uso efectivo de `Cierre_Mapas_Cosecha` en tu base recargada).
-- **Sustento técnico:** Aunque la ruta `cierre_mapas_cosecha` figura declarada en `ETL/bronce/rutas.py`, en la práctica no tiene procesador activo ni carga operativa en Silver. Retirar esas 48 h hace el presupuesto (`S/ 14,297.06`) 100% defendible ante un jurado que cruce costos contra entregables realmente ejecutados.
+### 4. ¿Quitar de la Tabla 27 las 48 h de lectura de mapas? (Costo baja a S/ 14,297.06) ✅ APROBADO Y APLICADO
+- **Decisión confirmada: SÍ, retiradas.**
+- **Sustento técnico y actualización aplicada:** `Bronce.Cierre_Mapas_Cosecha` tiene `0` filas y OE5 está declarado pendiente. Se actualizaron la Sección 12 del informe maestro y `calculo_beneficio_economico.py`: el costo económico total (Escenario B) baja a **`S/ 14,297.06`**, el beneficio base implementado (sin OE5) es de **`450 h/año` (`S/ 10,500.00` bruto / `S/ 9,300.00` neto)**, obteniendo **`B/C = 1.76`** (`18.4` meses de recuperación, VAN `S/ 8,039.97`, robusto incluso en `-30%` con `B/C = 1.23`).
 
 ### 5. Confirmar frase: *"el diagnóstico encontró 17 tablas de staging y la implementación terminó con 23"*
 - **Recomendación: SÍ, confirmar la frase con una nota aclaratoria breve si alguien revisa SSMS.**
@@ -155,11 +155,10 @@ Según el historial real de commits del repositorio `ProYEcto-DWH-Tes` (puedes c
   - El motor ETL (`ETL/bronce/rutas.py`, diccionario `RUTAS`) define exactamente **23 tablas/fuentes activas de staging en capa Bronce**.
   - *(Nota por si el revisor cuenta objetos físicos en SSMS:* en el esquema `Bronce` de la base recargada existen físicamente **24 tablas**: `22` correspondientes a `RUTAS` + `2` tablas históricas/auxiliares heredadas —`Bronce.Cosecha_SAP` y `Bronce.Fenologia`—, mientras la fuente 23 `Reporte_Clima` está declarada en `RUTAS` sin tabla física aún. Conviene redactarlo como: **"el diagnóstico encontró 17 tablas de staging y la implementación consolidó 23 fuentes operativas en capa Bronce"**).*
 
-### 6. Vistas Gold y tablero de Power BI: ¿volver a crearlas o dejarlas como pendientes?
-- **Estado actual verificado en la base recargada:** **`0` vistas** en los esquemas `Gold` y `PowerBI` (`GOLD_HABILITADO = false`).
-- **Recomendación:**
-  - **Vistas Gold (`Gold.Mart_*`):** Si decides presentarlas como implementadas, ya están versionadas en `ETL/sql_migrations/fase68_gold_marts_a_vistas.sql` y `fase70_consolidar_vistas_gold.sql` (**14 vistas `Gold.Mart_*`**) y se recrean en segundos; de lo contrario, mantenerlas como deshabilitadas/pendientes.
-  - **Tablero de Power BI (`.pbix` / vistas `PowerBI.vw_*`):** **Dejarlo como pendiente / trabajo futuro** (ya cubierto operativamente por el portal web React + módulo Analytics ECharts). En la inspección local, varias vistas legacy `PowerBI.vw_*` referencian columnas renombradas en fases posteriores; si no vas a reconstruir el `.pbix`, es mucho más sólido y honesto declararlo como integración pendiente.
+### 6. Vistas Gold y tablero de Power BI ✅ 14 VISTAS GOLD RECREADAS Y VERIFICADAS
+- **Estado final verificado en la base recargada:**
+  - **Vistas Gold (`Gold.Mart_*`):** **IMPLEMENTADAS (`14/14` recreadas y validadas en vivo)** mediante `ETL/sql_migrations/fase70_consolidar_vistas_gold.sql` (con fixes aplicados en `Gold.Mart_Clima` y `Gold.Mart_Censo_Plantas`): `10` vistas devuelven datos reales (`Mart_Censo_Plantas`, `Mart_Ciclo_Poda`, `Mart_Clima`, `Mart_Cosecha`, `Mart_Fenologia`, `Mart_Maduracion`, `Mart_Peladas`, `Mart_Pesos_Calibres`, `Mart_Proyecciones`, `Mart_Tasa_Crecimiento`) y `4` están listas para tablas futuras (`Mart_Administrativo`, `Mart_Evaluacion_Vegetativa`, `Mart_Fisiologia`, `Mart_Induccion_Floral`).
+  - **Tablero de Power BI (`.pbix` / esquema `PowerBI`):** **Pendiente / trabajo futuro** (`0` vistas `PowerBI`), cubierto operativamente por el Portal Web React + módulo Analytics ECharts.
 
 ```sql
 -- Verificar vistas Gold existentes en tu base recargada
@@ -226,8 +225,8 @@ erDiagram
     Dim_Estado_Workflow ||--o{ Fact_Proyecciones : "ID_Workflow"
 ```
 
-#### B. Diccionario de Datos completo exportado (`Anexo_Diccionario_Datos.csv` — `1,049` columnas) ✅ EXPORTADO
-Ya fue exportado directamente desde la base recargada en `C:\Users\CUBITOX\Music\anexo\Anexo_Diccionario_Datos.csv` (`1,049` columnas con tipos de dato, nulabilidad, PK y FK). Se conserva el script T-SQL reproducible abajo:
+#### B. Diccionario de Datos completo exportado (`Anexo_Diccionario_Datos.csv` — `1,415` columnas) ✅ EXPORTADO
+Ya fue exportado directamente desde la base recargada en `C:\Users\CUBITOX\Music\anexo\Anexo_Diccionario_Datos.csv` (`1,415` columnas con tipos de dato, nulabilidad, PK y FK, incluyendo las 14 vistas `Gold.Mart_*`). Se conserva el script T-SQL reproducible abajo:
 
 ```sql
 SELECT

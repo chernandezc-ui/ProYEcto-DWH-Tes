@@ -361,7 +361,7 @@ SELECT
     tc.Turno, vc.Valvula, cc.Cama_Normalizada AS Cama,
     g.Codigo_SAP_Campo, g.Nivel_Granularidad,
     v.Nombre_Variedad AS Variedad, v.Breeder,
-    ep.Nombre_Estado AS Estado_Planta, m.Cantidad, m.Linea_Raw,
+    ep.Descripcion AS Estado_Planta, m.Cantidad, m.Linea_Raw,
     SYSDATETIME() AS Fecha_Actualizacion
 FROM Base m
 LEFT JOIN Silver.Dim_Tiempo   t  ON m.ID_Tiempo   = t.ID_Tiempo
@@ -557,7 +557,7 @@ SELECT
     m.VPD_Promedio, m.GDD
 FROM Base m
 LEFT JOIN Silver.Dim_Tiempo  t  ON m.ID_Tiempo  = t.ID_Tiempo
-LEFT JOIN Silver.Dim_Campana ca ON m.ID_Campana = m.ID_Campana;
+LEFT JOIN Silver.Dim_Campana ca ON m.ID_Campana = ca.ID_Campana;
 GO
 
 -- 13. Gold.Mart_Pesos_Calibres
